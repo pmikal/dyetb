@@ -1,0 +1,7 @@
+{"lines": {"9": "not judged: a test that runs this line is unreliable",
+           "13": "not judged: a test that runs this line is unreliable",
+           "17": "caught", "21": "survived"},
+ "unreliable_tests": {"9": ["tests/test_a_order.py::test_a1_scale", "tests/test_a_order.py::test_a2_scale"]},
+ "aside_cap": {"9": null, "13": 5},
+ "findings": [21], "exit": 1, "keep_verdict": "not judged", "keep_exit": 4,
+ "note": "D-075 item 2 (defect 21). Before the ruling, line 9 was 'survived' (a false 'no test noticed') and keep kept the new test."}

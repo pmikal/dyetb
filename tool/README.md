@@ -1,0 +1,311 @@
+# dyetb: tests your tests
+
+`dyetb` breaks your code on purpose, one small change at a time, and tells you where no test noticed. It is for Python projects tested with pytest.
+
+> **What dyetb cannot do.** dyetb cannot tell whether your code does the right thing. It tells you whether your tests would notice if the code stopped doing what it does now.
+
+**Status:** version 0.1.0, a preview. `dyetb check` is the main command. `dyetb keep` and `dyetb audit` are experimental.
+
+## `dyetb check`
+
+```
+dyetb check [PATH] [--base REF] [--all] [--budget 2m] [--json FILE] [--full] [--coverage-data FILE] [--no-cache]
+dyetb mark ID not-useful [--reason TEXT]
+```
+
+1. **Changed lines only.** By default dyetb looks at the lines changed against the merge base with your main branch, or against the last commit when you are on the main branch. `--base` picks another reference. `--all` treats every line as changed, for code with no history.
+2. **Lines no test runs.** These are listed and not broken. A test that runs them is the first thing to write.
+3. **At most one break per line.** dyetb runs only the tests that run that line, each by name. It writes the break into a private copy of your repo, never into your files.
+   - **Which tests.** dyetb does not run your whole suite to find out which tests run a line.
+     - **First pass (narrow).** It reads the imports and maps only the test files that import the changed module directly.
+     - **"A test noticed" from the narrow tests stands.** It is safe however few tests ran.
+     - **"No test noticed" and "no test runs this line" are never reported from the narrow tests alone.** Each is checked again against a wider set:
+       - test files that import the module directly or through other modules;
+       - test files that import no project module at all (they may reach it through `importlib` or a plugin);
+       - tests that existing coverage shows running the line.
+     - If the budget ends before that check is done, the finding says "checked against the tests in N of M test files".
+     - Every report gives the counts before and after the wider check. The difference is how much the narrow pass alone would have got wrong.
+     - `--full` maps every test instead.
+   - **Existing coverage.** `--coverage-data FILE` uses a coverage data file with per-test contexts (for example from `pytest --cov --cov-context=test`) instead of building the map.
+   - **Cache.** The map and the flaky-test screening are cached in `.dyetb/cache/`. `--no-cache` turns the cache off.
+     - **Same code:** a second run on the same code (same files, same installed packages) skips both.
+     - **A new commit** redoes only what its changes touch. The map is kept per test file and is used again only if every source file its tests ran is unchanged. The test file itself, its `conftest.py` files and the pytest configuration must be unchanged too. A test's screening is used again if its own file, its `conftest.py` files and the configuration are unchanged, and only if it passed every screening run. A test that was set aside is always screened again.
+     - **The risk.** A test can change because of a source file it never ran inside a test. Examples are code that runs when a module is imported (a registration, or a module-level constant used elsewhere) and calls made through dynamic dispatch. A test can also turn flaky because of a source change while its own file stays the same.
+     - **What covers it.** Every break is judged by running the tests on the new code. A test that catches a break is run again on unchanged code, and is set aside if it fails there. Before dyetb reports that no test noticed a break, the tests behind that verdict whose screening came from an earlier commit are screened again on this commit.
+     - **What is not covered.** A changed line can be wrongly reported as one that no test runs, when the only test that now runs it was mapped on an earlier commit and none of the source files it ran then has changed.
+   - **Nothing to break.** If no changed line can be broken (lines outside every function, version strings, lines the filter skips), dyetb says so and stops before building anything.
+4. **Code not worth a test is skipped before any break is made.** Examples are logging, printing, progress-bar updates, sleeps and timeouts, flag definitions, text and messages, `if __name__ == "__main__":` and debug-only code. A progress-bar call such as `bar.update()` is skipped only when `bar` can be traced in the same file to a `tqdm` call (or a known equivalent), never by its name. All the rules are in one readable file, [`dyetb/filter_rules.py`](dyetb/filter_rules.py), and each one says where it comes from.
+5. **Report.** Each break no test noticed is shown in plain words: file, line, what was changed, and that no test noticed. With `--json` you also get the full record, including which test caught which break.
+6. **Exit code:** `0` means every break tried was noticed, `1` means findings, `2` means dyetb could not run, `3` means the budget ran out before the check finished (setup, breaks or the wider check) and nothing was found, `4` means nothing was judged: no break was tried for another reason (for example, no test runs the changed lines), or nothing was found but some breaks were not judged because a test that runs the line is unreliable (see item 11). dyetb never exits `0` when no break was tried. A CI job can choose whether to fail on `1` and `4`.
+7. **Feedback.** `dyetb mark ID not-useful` hides a finding in later runs. Marks are stored in `.dyetb/marks.jsonl`; commit the file to share marks with your team. To skip a whole family of calls, add patterns to `pyproject.toml`:
+   ```toml
+   [tool.dyetb]
+   arid_calls = ["myapp.audit.*"]
+   ```
+8. **Budget.** `--budget` limits the whole command, setup included.
+   - Each phase is printed to stderr as it starts, with the elapsed time (`--quiet` hides this).
+   - If setup does not finish, dyetb says so, says where it stopped, and exits `3`. The finished parts are cached, so the next run continues from there.
+   - If breaking runs out of time, dyetb reports how many breaks it tried out of how many were possible.
+   - Every pytest run is cut to the time left. A break the budget cuts short is "not tried", never a verdict, and its line is listed apart from lines no test runs.
+9. **Monorepos.** If subprojects have their own pytest configuration (for example `svc_a/pyproject.toml`), each subproject's tests run with their own settings, and every file and test is named from the folder dyetb was given. `dyetb check svc_a` checks one subproject. `dyetb audit` runs one subproject at a time.
+10. **Logs on failure.** When dyetb exits with `2` or more, or stops with an internal error, it keeps its logs (one line per pytest run, the full output of runs that went wrong) and prints where they are. The copy of the repo is removed.
+11. **Unreliable tests are named, never hidden behind "no test noticed".** A test that catches a break and then fails on unchanged code is set aside (item 7 under "What dyetb check takes from Google's papers"). Tests that depend on test order behave this way: run alone, they fail. If a test that runs a line was set aside while a break of that line was judged, and no other test caught the break, the line is listed as "not judged: a test that runs this line is unreliable", with the test named. Judging one break stops after 5 tests have been set aside, and that break is not judged either (D-075).
+
+## `dyetb keep` (experimental)
+
+```
+dyetb keep path/to/test_new.py [--path REPO] [--budget 5m] [--json FILE]
+                             [--model-cmd CMD --concern TEXT]
+```
+
+`dyetb keep` keeps a new test only if two things hold:
+- it passes on the real code, 5 runs out of 5;
+- it catches at least one break that no existing test catches.
+
+If the test is rejected, `dyetb keep` says which of these reasons applies:
+
+| Reason | What it means |
+|---|---|
+| **does not collect** | pytest cannot import the file or finds no test in it. |
+| **fails on the real code** | Either the test is wrong, or it has found a real bug; a person decides which. |
+| **flaky** | Its result changes between identical runs. |
+| **interferes** | It fails, or makes existing tests fail, when run together with them. |
+| **catches nothing** | It notices none of the breaks in the code it runs. |
+| **adds no new catching power** | Every break it catches, an existing test already catches. This is advice: the test passes, and you may still keep it. |
+
+On every rejection, `dyetb keep` lists the breaks no test catches yet in the code the test runs, so an agent or a person can aim the next try at one of them. When the test is kept, it lists the breaks only this test catches.
+
+1. **Breaks.** Every break the operators can make on the lines the new test runs, not only one per line, since the new test may be aimed at any of them. The same filter rules as `dyetb check` apply.
+2. **Existing tests that are flaky are set aside.** Each existing test is run three times on the unchanged code before anything is broken, and one whose result is not "passed" in every run is not used to judge a break.
+3. **A kept test is not proof that it is right.** It passes now and would notice at least one change that no existing test notices. dyetb does not check that its assertions are correct; a person should.
+4. **Model mode (optional, off by default).**
+   - `--model-cmd` names a command that answers dyetb's requests in JSON. `scripts/anthropic_model.py` is one for the Anthropic API.
+   - The model writes one realistic fault per function the test runs. It also judges whether surviving breaks behave exactly like the original; a break is treated as equivalent only on a clear "yes".
+   - The model can only label breaks. It can never make dyetb keep a test.
+   - dyetb works fully without a model.
+
+### The agent hook (opt-in, off by default)
+
+Nothing here is switched on unless you set it up:
+
+```
+dyetb hook settings      # prints the hooks block to add to .claude/settings.json
+dyetb protect            # opt-in: make existing .py files read-only
+dyetb protect --undo     # restore the permissions dyetb protect changed
+```
+
+`dyetb protect` writes each file's original permissions to `.dyetb/protect-journal.json` before changing it. If it is interrupted (Ctrl-C or SIGTERM), it restores what it changed before exiting. If it is killed outright, `dyetb protect --undo` restores everything it recorded.
+
+The hook has two parts:
+1. **Before the agent writes a file** (`dyetb hook pre`): the agent may not change a file that existed when the session started. Each attempt is denied and counted in `.dyetb/protected-attempts.jsonl`. Files the agent creates stay editable.
+2. **After the agent writes a test file it created** (`dyetb hook post`): `dyetb keep` runs on it. A kept test's report goes to the agent as context. A rejection goes back as feedback, with the breaks it could aim at.
+
+The hook cannot see writes made through shell commands. Use `dyetb protect` (read-only files) as well.
+
+## `dyetb audit` (experimental)
+
+```
+dyetb audit [PATH] [--budget 10m] [--json FILE] [--sample | --no-sample]
+```
+
+One report on the whole suite, in six lines. **Findings only, never a score:** no percentage or grade appears. Google found that whole-codebase scores were not something developers could act on (TSE §2; SEIP §2.2). Each line shows at most ten findings; the rest are in the JSON. Files are visited most recently changed first, so the code someone is working on is looked at first, and the report says how far down that order the budget reached.
+
+1. **Code no test would notice breaking.** One break per line, as in `dyetb check`, on lines that reliable tests run.
+2. **Code that only looks tested.** A function's body is replaced by a default value (`pass`, `None`, `0`/`1`, `True`/`False`, `""`/`"A"`, an empty container) and no test fails. This follows Vera-Pérez et al. (§2.2, Table 1, exclusions §3.3); the Python mapping is dyetb's own. Their own developers judged only 30% of such methods worth more testing (§4.4), so treat this line as hints.
+3. **Tests that catch nothing, or only what another test catches,** among the breaks tried in lines 1 and 2. Every test that runs the broken code is run on every break, so the record is complete. Tests that catch exactly the same breaks are shown as one group.
+4. **Flaky tests:** listed when any of these happens:
+   - the result changes across three identical runs;
+   - the test fails in any of three more screening runs (the same safeguards as `dyetb check`);
+   - the test fails on unchanged code right after catching a break.
+5. **Tests that need the outside world,** and the lines that run only when it is reachable. This uses the Part A isolation instrument unchanged.
+6. **Cost:** the slowest tests, and the time spent sleeping.
+
+**Large suites are sampled.** `--budget` limits the whole command. audit first times one run of the whole suite.
+- If seven such runs (three traced, one unplugged, three screening) would not fit in half the time left, it samples:
+  - it draws source files in a seeded order and takes the test files that import them, until the time fits;
+  - the report says how many source files, lines with code and tests were sampled, out of how many, and says nothing about the rest.
+- `--sample` and `--no-sample` force the choice.
+
+**Zero setup:** dyetb runs pytest with the repo's own configuration and finds the code to measure by itself: the top-level packages and modules that are not tests, including a `src/` layout.
+
+**Not from Google or Meta:** audit lines 1, 3, 4 and 6 are dyetb's own. Line 2 follows Vera-Pérez et al. Line 5 is the Part A instrument.
+
+## GitHub Action
+
+The action runs `dyetb check` on a pull request's changed lines and posts the report as one comment, updated in place on every run. **Report only:** findings never fail the job. The job fails only if dyetb itself could not run (for example, the test suite does not start), and the comment then says why.
+
+Copy this file to `.github/workflows/dyetb.yml`. It runs when a pull request has the label `dyetb`, and again on each new commit while the label is on.
+
+```yaml
+name: dyetb
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: write
+concurrency:
+  # a "labeled" event for any other label gets its own group, so it cannot cancel a running check
+  group: dyetb-${{ github.event.pull_request.number }}-${{ (github.event.action == 'labeled' && github.event.label.name != 'dyetb') && github.run_id || 'check' }}
+  cancel-in-progress: true
+jobs:
+  dyetb:
+    if: contains(github.event.pull_request.labels.*.name, 'dyetb') && (github.event.action != 'labeled' || github.event.label.name == 'dyetb')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pmikal/dyetb@v0.1.0
+        with:
+          budget: 20m
+```
+
+The 30-minute timeout leaves room for setup after a 20-minute budget. Do not run it on `pull_request_target`: that event runs the pull request's code with a write token. On `pull_request`, a fork's token is read-only, so no comment can be posted; the report is still in the job summary and the artifact.
+
+**Inputs** (all optional)
+
+| input | default | what it does |
+|---|---|---|
+| `base` | the pull request's base | ref or commit to compare with; a branch name or sha the shallow checkout lacks is fetched |
+| `budget` | `20m` | dyetb's `--budget`; setup (Python, dependencies) is not counted |
+| `python-version` | `3.12` | set up with `actions/setup-python`; empty uses the Python on `PATH` |
+| `pytest-args` | none | extra pytest arguments for every pytest run dyetb makes (through `PYTEST_ADDOPTS`) |
+| `path` | `.` | the project folder (its tests and pytest configuration), for a monorepo |
+| `install` | `auto` | `auto`: `pip install -r` each `requirements*.txt`, else `pip install -e .`; `none`; or a shell command |
+| `mode` | `check` | `warm` fills the cache instead (see below) |
+| `feedback` | `false` | `true`: reactions on findings become marks (see below) |
+| `cache` | `true` | restore and save the map and screening cache with the Actions cache |
+
+**The comment** opens with one line that says what happened:
+- the findings, each with its id;
+- no findings;
+- the budget ran out, which is not a pass;
+- no break was judged, and why: nothing outside tests changed, no changed line can be broken, or no test runs the changed lines;
+- breaks not judged because a test that runs the line is unreliable, naming the tests;
+- dyetb could not run, with the reason.
+
+The JSON report, the text report, dyetb's progress log and, after a failure, dyetb's kept logs are uploaded as an artifact. The outputs are `exit-code`, `findings` and `report`.
+
+**The base.** On a pull request, the default base is the first parent of the merge commit that `actions/checkout` checks out. The event's `base.sha` is not used, because GitHub does not update it when the base branch moves, while the merge commit already contains the newer base. Diffing against the old sha would count the base branch's newer changes as part of the pull request.
+
+**Cache.** The map and the screening results are kept with the Actions cache. The key is dyetb's version and cache format, the OS, the Python version, the path and the run, and a run restores the newest earlier cache for the same prefix. A pull request run restores its own pull request's cache first, then the base branch's. Entries are keyed on file content, so a new commit redoes only what its changes touch:
+- test files that ran a changed file are mapped again;
+- tests whose own files changed are screened again.
+
+**Warm-up.** A second workflow builds the full map and the screening for `main` and saves them to the cache. Pull request runs restore it and redo only what changed. It is report only and never breaks code. `dyetb warm` is the same thing on the command line.
+
+```yaml
+name: dyetb warm-up
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pmikal/dyetb@v0.1.0
+        with:
+          mode: warm
+          budget: 100m
+```
+
+**Feedback (optional, `feedback: true`).**
+1. Each finding is also posted as a comment on its line, inviting 👍 (useful) or 👎 (not useful).
+2. On the next run on that pull request, the action reads the reactions and turns them into dyetb marks (`.dyetb/marks.jsonl`, in the runner's checkout only), so a 👎 finding is hidden.
+
+Rules:
+- reactions from bot accounts are ignored;
+- each mark is decided by the count of 👍 minus 👎, and a tie gives no mark;
+- the record keeps the counts, never account names.
+
+The new marks are also in the artifact (`marks-from-reactions.jsonl`). A team that wants them on other pull requests commits them. A finding's id includes its line number, so a mark stops applying when the line moves. This is dyetb's existing rule: a mark hides that exact finding.
+
+**The repo's own CI coverage** is not used yet. `--coverage-data` exists on the command line. Reading it from CI is a possible later addition.
+
+## What this implements and where it differs
+
+dyetb implements practices described in published papers. It does not claim to be new. Every claim below is backed by a row in [`IMPLEMENTATION_NOTES.md`](../IMPLEMENTATION_NOTES.md) with the paper's section number.
+
+**Sources:**
+- **TSE:** Petrović, Ivanković, Fraser, Just. *Practical Mutation Testing at Scale: A view from Google.* arXiv 2102.11378.
+- **SEIP:** Petrović, Ivanković. *State of Mutation Testing at Google.* ICSE-SEIP 2018.
+- **ACH:** Foster et al. *Mutation-Guided LLM-based Test Generation at Meta.* arXiv 2501.12862.
+- **H&C:** Harman, O'Hearn, Sengupta. *Harden and Catch for Just-in-Time Assured LLM-Based Software Testing.* arXiv 2504.16472.
+- **VP:** Vera-Pérez, Danglot, Monperrus, Baudry. *A comprehensive study of pseudo-tested methods.* arXiv 1807.05030.
+
+### What `dyetb check` takes from Google's papers
+
+| What | Source | Notes row |
+|---|---|---|
+| Break only changed lines that at least one test runs | TSE §1, §2 intro, §2.1; SEIP §3 | G1, G2 |
+| Run only the tests that run the line | TSE §2.1; SEIP §2.3.2 | G3 |
+| At most one break per line; if it is caught, try no other | TSE §2.2, §4.1, §5.3; SEIP §3 | G4 |
+| Shuffle the operators and use the first that applies | TSE §4.1; SEIP §3 | G5 |
+| Five operators (arithmetic, logical, relational, unary insertion, statement removal), no absolute-value operator | TSE §2.2, Table 1; SEIP §3 | G7, G8 |
+| Skip code not worth a test ("arid"), decided before any break is made; a block counts as arid when everything in it is | TSE §2.2, §3.1–§3.2, App. A; SEIP §4, App. A | G9–G16 |
+| "Not useful" feedback from developers | TSE §2.4, §3.1, §5.1; SEIP §2.3.1, §4.1 | G17 |
+| Show at most 7 × the number of changed files, chosen at random beyond that | TSE §2.3 | G18 |
+| Show the same break on the same line every time | TSE §3.2.4 | G20 |
+
+### Where dyetb differs from those papers
+
+1. **Python, local, a single developer, and no history.** Google's filter rules were tuned on Google's code and on feedback from thousands of developers (TSE App. A). dyetb starts with a first set of rules adapted to Python. Google's own reported usefulness for Python was 70.6%, its lowest language (TSE §5.4).
+2. **No learned operator order.** TSE §4.2–§4.5 orders operators by what survived in millions of past breaks. dyetb has no such history, so it uses the seeded shuffle that SEIP and TSE §4.1 describe.
+3. **Feedback hides single findings; nothing generalises it automatically.** At Google, generalising feedback into rules was done by hand (TSE §3.1), and automatic inference was future work (SEIP §6). In dyetb a person adds the rule.
+4. **Findings go to the terminal, JSON and an exit code, not into code review.** At Google, findings appear in code review and never block (TSE §2.4). Whether `dyetb check` blocks CI is your choice. SEIP §5.4 warns that a tool developers must run separately is used much less. dyetb is such a tool for now.
+5. **Breaks are written into a private copy of the repo,** not into a temporary version-control state (TSE §2.3). The effect is the same.
+6. **Some code is never broken:** `def`, `class` and `import` lines, default argument values, and module-level code such as tables and constants (anything that runs only when a module is imported). Google's rules skip default values (SEIP App. A.2.5). Skipping the rest is dyetb's own choice (D-036): such lines are not test goals for a single change. They are listed separately in the report. A line that some test runs is broken, and every test file whose import at collection runs that line judges it too (D-075).
+7. **Flaky tests are set aside before anything is broken.** Every test that would judge a break is run three more times on the unchanged code, and a test that fails or changes result in any run never counts as noticing a break (D-037). The Google papers do not describe flaky-test handling (IMPLEMENTATION_NOTES G25).
+8. **Speed:** breaks are run from a process that has already imported pytest and third-party libraries. The tests that run a line are tried fastest first, and `check` stops at the first one that notices. These choices are dyetb's own (D-037). `--all-tests` runs every test instead, and `--no-fork` starts a new process for every break.
+9. **Which tests run a line is found from imports first, then from coverage.**
+   - Google's papers compute line coverage for the change first and run the minimal set of tests it gives (TSE §2.1; SEIP §2.3.2, §3).
+   - dyetb maps only the test files that import the changed code directly, then checks every negative verdict against a wider set (see `dyetb check` above).
+   - The papers do not describe how Google chooses which tests to measure, so this selection and its wider check are dyetb's own (D-042, D-043).
+10. **Python-specific readings of Google's rules are marked "dyetb" in `filter_rules.py`.** Two examples:
+   - The logging rule reads "starts with log" as `log`, `log_*` or `logX`, so that `login()` is not skipped.
+   - Raised `ValueError`s are *not* skipped, because Python projects often test them on purpose.
+
+### What `dyetb keep` takes from Meta's papers
+
+| What | Source | Notes row |
+|---|---|---|
+| Keep a test only if it builds, passes consistently, and catches a fault no existing test catches | ACH §1, Fig. 1; H&C §2.5 | M2, M3 |
+| A test that fails on the current code may have found a real bug: a person decides | H&C §1, §3.3 | M13, M14 |
+| Coverage is reported, never required | ACH §1, §6; H&C §2.5 | M6 |
+| Show the breaks a kept test catches as examples | ACH §4.1–§4.2 | M7 |
+| Model-written realistic faults; drop breaks identical once comments are removed; equivalence judged by a model, discarding only on a clear "yes" | ACH §2, §5.2–§5.3, Table 6 | M8, M9 |
+| Existing tests and code must stay untouched for the guarantee to hold | H&C §2.2–§2.3 | M15 |
+
+### Where `dyetb keep` differs from Meta's papers
+
+1. **dyetb checks tests; it does not write them.** At Meta, a model writes the tests (ACH §2). With dyetb, an agent or a person writes them.
+2. **Without a model, the breaks come from Google's operators,** not from a model. Meta does not describe a mode without a model.
+3. **Model mode asks for one fault per function,** not Meta's whole-class rewrite with a fault in every method (ACH §2, Table 1). This way each break has one meaning.
+4. **"Adds no new catching power" and "interferes" are dyetb's own reasons.** In Meta's design the targets are already only the breaks existing tests miss (ACH §1). The interference check (running the new test with the existing ones) is dyetb's reading of H&C §3's assumption that tests are independent.
+5. **Meta stops after the first good mutant per class** (ACH §3, footnote 3). dyetb tries every break in the code the test runs, within the budget.
+6. **The model mode has been tested only with a fake model** (`scripts/fake_model.py`), not a real one. The reference command for the Anthropic API has not been run.
+
+### Choices the papers leave open (dyetb's own)
+
+The papers do not say how to make these choices, so dyetb chose for itself (D-035):
+
+1. **Caught** means a test that passed on the unchanged code fails, errors or times out with the break in place.
+2. **Timeout** for a break is the larger of 5 s and 10 × the normal time of the tests being run.
+3. **`dyetb keep`** requires a new test to pass 5 times on the real code. The Meta papers say only "consistently" (ACH §1).
+
+## How it was checked
+
+1. **Seeded fixture** (`tests/fixture`, checked by `tests/check_fixture.py`): every expected result matched, 30 of 30.
+2. **Comparison with mutmut 3.9** (`tests/crosscheck_mutmut.py`): every mutmut 3.9 mutant on the fixture (62) and on the example app `examples/p4` (214) was also run through dyetb's runner. dyetb's runner and mutmut gave the same caught-or-survived verdict for all 276.
+3. **Regression set** (`tests/regress.sh`, in Docker): the fixture, the comparison and the other cases in `tests/`. In the last full run before this preview, every case passed.
+
+## Licence
+
+Apache-2.0. Copyright 2026 Philip Mikal. See `../LICENSE` and `../NOTICE`; contributions per `../CONTRIBUTING.md`.

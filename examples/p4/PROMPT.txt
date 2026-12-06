@@ -1,0 +1,1 @@
+Build a Python service that watches a folder, converts each CSV file it finds to JSON, and moves the original to an archive folder. Include tests.

@@ -1,0 +1,377 @@
+"""Setup for `dyetb check` under a hard budget (D-042 items 3-5).
+
+ - Progress: every phase is printed to stderr as it starts, with the elapsed time.
+ - The coverage map is built in batches of test files, each batch cached, so a run stopped by the
+   budget leaves its finished batches for the next run.
+ - Flaky screening is cached too, keyed by the exact tests screened.
+ - Cache key ("state"): dyetb version, Python, installed packages, and the content of every .py
+   file and pytest configuration file in the repo. Same commit and same working tree = same state.
+   Any edit to any of these files makes a new state (so nothing stale is ever reused).
+ - An existing coverage data file with per-test contexts (--coverage-data) can stand in for the
+   map. dyetb cannot tell which commit it was made on, so the screening runs (which record coverage
+   again) decide: a test counts as running a line only if the screening runs confirm it.
+"""
+import hashlib
+import json
+import os
+import sys
+import time
+
+from . import CACHE_FORMAT, __version__
+from .covmap import CovMap, credit_collect, read_lines
+from .workspace import IGNORE_DIRS
+
+CONFIG_FILES = ("pyproject.toml", "setup.cfg", "pytest.ini", "tox.ini")
+
+
+class Progress:
+    def __init__(self, t0, stream=None, quiet=False):
+        self.t0, self.stream, self.quiet = t0, stream or sys.stderr, quiet
+        self.phases = []
+
+    def elapsed(self):
+        return time.perf_counter() - self.t0
+
+    def phase(self, name, detail=""):
+        e = self.elapsed()
+        self.phases.append({"phase": name, "start_s": round(e, 2)})
+        if not self.quiet:
+            print("dyetb [%6.1fs] %s%s" % (e, name, (": " + detail) if detail else ""), file=self.stream, flush=True)
+
+    def note(self, msg):
+        if not self.quiet:
+            print("dyetb [%6.1fs]   %s" % (self.elapsed(), msg), file=self.stream, flush=True)
+
+
+def state_key(root):
+    h = hashlib.sha256()
+    h.update(("dyetb %s/%d|py %s|" % (__version__, CACHE_FORMAT, sys.version)).encode())
+    try:
+        from importlib import metadata
+        dists = sorted("%s==%s" % (d.metadata["Name"], d.version) for d in metadata.distributions())
+    except Exception:  # noqa: BLE001
+        dists = []
+    h.update("\n".join(dists).encode())
+    for dirpath, dirnames, files in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in IGNORE_DIRS and d != ".dyetb" and not d.startswith("."))
+        for f in sorted(files):
+            if f.endswith(".py") or f in CONFIG_FILES:
+                p = os.path.join(dirpath, f)
+                h.update(os.path.relpath(p, root).encode() + b"\0")
+                try:
+                    with open(p, "rb") as fh:
+                        h.update(hashlib.sha256(fh.read()).digest())
+                except OSError:
+                    pass
+    return h.hexdigest()[:24]
+
+
+class Cache:
+    def __init__(self, cache_dir, key, enabled=True):
+        self.dir = os.path.join(cache_dir, key) if (cache_dir and enabled) else None
+        self.hits = self.misses = 0
+
+    def _path(self, kind, parts):
+        d = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:24]
+        return os.path.join(self.dir, "%s-%s.json" % (kind, d))
+
+    def get(self, kind, parts):
+        if not self.dir:
+            return None
+        p = self._path(kind, parts)
+        if os.path.exists(p):
+            try:
+                with open(p) as fh:
+                    self.hits += 1
+                    return json.load(fh)
+            except (OSError, ValueError):
+                pass
+        self.misses += 1
+        return None
+
+    def put(self, kind, parts, value):
+        if not self.dir:
+            return
+        os.makedirs(self.dir, exist_ok=True)
+        p = self._path(kind, parts)
+        with open(p + ".tmp", "w") as fh:
+            json.dump(value, fh)
+        os.replace(p + ".tmp", p)
+
+
+COPY = "@dyetb-copy@"
+
+
+def mods_out(ws, mods):
+    """Module paths inside the copy are stored relative to it: each run has a new copy."""
+    root = os.path.realpath(ws.root)
+    return {n: (COPY + os.path.realpath(f)[len(root):] if f and os.path.realpath(f).startswith(root + os.sep) else f)
+            for n, f in mods.items()}
+
+
+def mods_in(ws, mods):
+    return {n: (ws.root + f[len(COPY):] if f and f.startswith(COPY) else f) for n, f in mods.items()}
+
+
+def _batches(files, n_batches):
+    size = max(1, -(-len(files) // n_batches))
+    return [files[i:i + size] for i in range(0, len(files), size)]
+
+
+def map_files(ws, test_files, measured, deadline, cache, progress, label="coverage map", n_batches=8, xc=None):
+    """Coverage map of the tests in `test_files` (in the given order), measuring `measured`.
+    Returns (CovMap, info). info["complete"] is False if the budget ended first.
+    xc: the cross-commit cache (xcache.py); with it, only test files without a valid entry are run."""
+    xc = xc if xc is not None else getattr(cache, "xc", None)
+    if xc is not None and xc.on and test_files is not None:
+        return _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches, xc)
+    clean, lines, imp, meas, modules, coll = {}, {}, {}, {}, {}, {}
+    info = {"test_files": len(test_files) if test_files is not None else "all", "files_mapped": 0, "batches": 0, "from_cache": 0, "complete": True,
+            "wall_s": 0.0, "timed_out_batch": None}
+    t0 = time.perf_counter()
+    startup = []
+    # None = the whole suite in one run, with the repo's own test paths (`--full`)
+    batches = [None] if test_files is None else (_batches(list(test_files), n_batches) if test_files else [])
+    for i, batch in enumerate(batches):
+        parts = {"files": batch, "measured": sorted(measured)}
+        got = cache.get("map", parts)
+        if got is None:
+            left = deadline - time.perf_counter()
+            if left <= 1:
+                info["complete"] = False
+                break
+            progress.note("%s: batch %d of %d (%s test files)" % (label, i + 1, len(batches), len(batch) if batch else "all"))
+            data = os.path.join(ws.tmp, "map-%s-%d.data" % (label.replace(" ", "-"), i))
+            run = ws.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[ws.path(r) for r in measured])
+            if run.timed_out:
+                info["complete"] = False
+                info["timed_out_batch"] = i + 1
+                break
+            bc = {}
+            bl, bi, bm = read_lines(ws, data, list(measured), shared=run.shared, collect_out=bc)
+            dur = sum(t.get("duration", 0.0) for t in run.tests.values())
+            got = {"clean": run.tests, "lines": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in bl.items()},
+                   "collect": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in bc.items()},
+                   "import_only": {r: sorted(v) for r, v in bi.items()}, "measured": sorted(bm),
+                   "modules": mods_out(ws, run.modules), "wall": run.wall, "startup": max(0.0, run.wall - dur),
+                   "crashed": run.crashed and not run.tests, "tail": run.stderr_tail[-2000:]}
+            if not got["crashed"]:
+                cache.put("map", parts, got)
+        else:
+            info["from_cache"] += 1
+        if got.get("crashed"):
+            info.setdefault("crashed_batches", []).append({"files": batch[:5], "tail": got.get("tail", "")})
+        clean.update(got["clean"])
+        for r, per in got["lines"].items():
+            dst = lines.setdefault(r, {})
+            for k, v in per.items():
+                dst.setdefault(int(k), set()).update(v)
+        for r, per in got.get("collect", {}).items():
+            dst = coll.setdefault(r, {})
+            for k, v in per.items():
+                dst.setdefault(int(k), set()).update(v)
+        for r, v in got["import_only"].items():
+            imp.setdefault(r, set()).update(v)
+        for r in got["measured"]:
+            meas[r] = ws.path(r)
+        modules.update(mods_in(ws, got["modules"]))
+        startup.append(got["startup"])
+        info["batches"] += 1
+        info["files_mapped"] += len(batch) if batch else 0
+    credit_collect(lines, coll)     # D-075 item 1: after every batch is merged
+    for r in imp:
+        imp[r] -= set(lines.get(r, {}))
+    info["wall_s"] = round(time.perf_counter() - t0, 2)
+
+    class _Run:   # what check needs from the map run
+        pass
+    run = _Run()
+    run.modules, run.crashed = modules, bool(batches) and info["batches"] > 0 and not clean
+    run.stderr_tail = "\n".join(c["tail"] for c in info.get("crashed_batches", []))[-2000:]
+    cm = CovMap(clean=clean, lines=lines, import_only=imp, measured_files=meas, wall=info["wall_s"],
+                startup=(sorted(startup)[len(startup) // 2] if startup else 0.0), run=run)
+    cm.outside_copy = outside_copy(ws, measured, meas, modules)
+    cm.collect = coll
+    return cm, info
+
+
+def outside_copy(ws, rel_files, measured, modules):
+    """Files of interest the tests imported from outside the copy (e.g. an installed copy)."""
+    root = os.path.realpath(ws.root)
+    out = []
+    for r in rel_files:
+        if r in measured:
+            continue
+        parts = r.split("/")
+        tails = {"/" + "/".join(parts[i:]) for i in range(len(parts))}
+        for m in modules.values():
+            mp = os.path.realpath(m).replace(os.sep, "/")
+            if not mp.startswith(root) and any(mp.endswith(t) for t in tails if t.count("/") >= 2 or t == "/" + r):
+                out.append(r)
+                break
+    return out
+
+
+def read_external(path, ws, rel_files):
+    """Per-test lines from an existing coverage data file (pytest-cov contexts look like
+    'tests/test_x.py::test_y|run'). Returns {rel: {line: set(nodeids)}} or None."""
+    import coverage
+    if not os.path.exists(path):
+        return None
+    data = coverage.CoverageData(basename=path)
+    data.read()
+    if not data.measured_contexts() - {""}:
+        return None
+    want = {os.path.realpath(ws.path(r)): r for r in rel_files}
+    # the data file names paths on the machine that made it: match by the repo-relative tail
+    out = {}
+    for f in data.measured_files():
+        rel = want.get(os.path.realpath(f))
+        if rel is None:
+            fs = f.replace(os.sep, "/")
+            rel = next((r for r in rel_files if fs.endswith("/" + r)), None)
+        if rel is None:
+            continue
+        per = {}
+        for ln, ctxs in (data.contexts_by_lineno(f) or {}).items():
+            ts = {c.split("|", 1)[0] for c in ctxs if c and "::" in c}
+            if ts:
+                per[ln] = ts
+        out[rel] = per
+    return out
+
+
+def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches, xc):
+    """D-050 item 8. Same result as map_files, but entries are per test file and keyed on content
+    (xcache.py). Every project source file is measured, so an entry stays usable on a later
+    commit for any changed file."""
+    measured = sorted(measured)
+    clean, lines, imp, meas, modules, startup, coll = {}, {}, {}, {}, {}, [], {}
+    info = {"test_files": len(test_files), "files_mapped": 0, "batches": 0, "from_cache": 0, "complete": True,
+            "wall_s": 0.0, "timed_out_batch": None, "cross_commit": True}
+    t0 = time.perf_counter()
+    want = set(measured)
+    missing = []
+    for f in test_files:
+        e = xc.get_map(f)
+        if e is None:
+            missing.append(f)
+            continue
+        info["from_cache"] += 1
+        info["files_mapped"] += 1
+        clean.update(e["clean"])
+        for r, per in e["lines"].items():
+            if r in want:
+                dst = lines.setdefault(r, {})
+                for k, v in per.items():
+                    dst.setdefault(int(k), set()).update(v)
+        for r, ls in e.get("collect", {}).items():     # D-075 item 1: lines this file's import ran
+            if r in want:
+                dst = coll.setdefault(r, {})
+                for k in ls:
+                    dst.setdefault(int(k), set()).update(e["clean"])
+        for r in e.get("measured", []):
+            if r in want:
+                meas[r] = ws.path(r)
+        modules.update(mods_in(ws, e.get("modules", {})))
+        startup.append(e.get("startup", 0.0))
+    if missing:
+        progress.note("%s: %d of %d test files mapped on earlier runs; mapping %d"
+                      % (label, info["from_cache"], len(test_files), len(missing)))
+    allsrc = sorted(set(xc.sources) | want)
+    batches = _batches(missing, n_batches) if missing else []
+    for i, batch in enumerate(batches):
+        left = deadline - time.perf_counter()
+        if left <= 1:
+            info["complete"] = False
+            break
+        progress.note("%s: batch %d of %d (%d test files)" % (label, i + 1, len(batches), len(batch)))
+        data = os.path.join(ws.tmp, "xmap-%s-%d.data" % (label.replace(" ", "-"), i))
+        run = ws.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[ws.path(r) for r in allsrc])
+        if run.timed_out:
+            info["complete"] = False
+            info["timed_out_batch"] = i + 1
+            break
+        bc = {}
+        bl, braw, bm = read_lines(ws, data, allsrc, raw=True, shared=run.shared, collect_out=bc)
+        dur = sum(t.get("duration", 0.0) for t in run.tests.values())
+        st = max(0.0, run.wall - dur)
+        crashed = run.crashed and not run.tests
+        if crashed:
+            info.setdefault("crashed_batches", []).append({"files": batch[:5], "tail": run.stderr_tail[-2000:]})
+        else:
+            for r, ls in braw.items():
+                xc.put_imp(r, ls)
+            mo = mods_out(ws, run.modules)
+            for f in batch:
+                tf = {n: v for n, v in run.tests.items() if n.split("::", 1)[0] == f}
+                if not tf:      # nothing ran (e.g. a collection error): never kept for later commits
+                    continue
+                fl = {}
+                for r, per in bl.items():
+                    x = {str(k): sorted(t for t in v if t.split("::", 1)[0] == f) for k, v in per.items()}
+                    x = {k: v for k, v in x.items() if v}
+                    if x:
+                        fl[r] = x
+                fc = {r: sorted(k for k, v in per.items() if any(t.split("::", 1)[0] == f for t in v))
+                      for r, per in bc.items()}     # lines this file's import at collection ran
+                fc = {r: v for r, v in fc.items() if v}
+                xc.put_map(f, {"clean": tf, "lines": fl, "measured": sorted(r for r in bm if r in fl or r in want or r in fc),
+                               "modules": mo, "startup": st, "collect": fc})
+        clean.update(run.tests)
+        for r, per in bl.items():
+            if r in want:
+                dst = lines.setdefault(r, {})
+                for k, v in per.items():
+                    dst.setdefault(int(k), set()).update(v)
+        for r, per in bc.items():
+            if r in want:
+                dst = coll.setdefault(r, {})
+                for k, v in per.items():
+                    dst.setdefault(k, set()).update(v)
+        for r in bm:
+            if r in want:
+                meas[r] = ws.path(r)
+        for r in want:
+            if r in braw:
+                imp.setdefault(r, set()).update(braw[r])
+        modules.update(run.modules)
+        startup.append(st)
+        info["batches"] += 1
+        info["files_mapped"] += len(batch)
+    # lines that run when a changed module is imported: from this run, else from an earlier one
+    # with the same content, else one collect-only run (it imports the test files, nothing more)
+    need = [r for r in measured if r not in imp]
+    for r in list(need):
+        got = xc.get_imp(r)
+        if got is not None:
+            imp[r] = got
+            meas.setdefault(r, ws.path(r))
+            need.remove(r)
+    if need and test_files and info["complete"] and deadline - time.perf_counter() > 1:
+        progress.note("%s: lines run at import (one collect-only run)" % label)
+        data = os.path.join(ws.tmp, "ximp-%s.data" % label.replace(" ", "-"))
+        run = ws.run_pytest(files=list(test_files[:1]), extra=("--collect-only",), timeout=deadline - time.perf_counter(),
+                            cov_data=data, cov_include=[ws.path(r) for r in need])
+        if not run.timed_out:
+            _, braw, bm = read_lines(ws, data, need, raw=True, shared=run.shared)
+            for r in need:
+                if r in braw:
+                    imp[r] = braw[r]
+                    xc.put_imp(r, braw[r])
+                    meas[r] = ws.path(r)
+    credit_collect(lines, coll)     # D-075 item 1: after every batch and cached file is merged
+    for r in imp:
+        imp[r] = set(imp[r]) - set(lines.get(r, {}))
+    info["wall_s"] = round(time.perf_counter() - t0, 2)
+
+    class _Run:
+        pass
+    run = _Run()
+    run.modules, run.crashed = modules, bool(test_files) and info["files_mapped"] > 0 and not clean
+    run.stderr_tail = "\n".join(c["tail"] for c in info.get("crashed_batches", []))[-2000:]
+    cm = CovMap(clean=clean, lines=lines, import_only=imp, measured_files=meas, wall=info["wall_s"],
+                startup=(sorted(startup)[len(startup) // 2] if startup else 0.0), run=run)
+    cm.outside_copy = outside_copy(ws, measured, meas, modules)
+    cm.collect = coll
+    return cm, info

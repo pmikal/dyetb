@@ -1,0 +1,7 @@
+[project]
+name = "svc-b"
+version = "0.0.0"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

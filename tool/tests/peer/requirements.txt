@@ -1,0 +1,11 @@
+# Pinned for the fixture check image. The plugin itself needs only pytest and coverage.
+pytest==8.4.2
+coverage==7.10.7
+# used only by the fixture's seeded socket-database tests
+redis==6.4.0
+psycopg2-binary==2.9.10
+# transitive, pinned as resolved on 2026-11-29
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0

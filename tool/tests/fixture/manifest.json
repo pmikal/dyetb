@@ -1,0 +1,611 @@
+{
+ "about": "Expected result for every fixture test. flags = union of recorded kinds over the 3 trace runs. leaves = leaves the process (SPEC 5.2). allowed/block = counted result under the 2-of-3 rule. block_inproc and sleep_raise default to the block value. result_changed and contacted_outside_host default to false. Every test counts (DEV-006); label = expected label evidence (default none), recorded as detail. via_fixture = leaves only through a shared fixture's setup (default false); leaves_directly is then false.",
+ "bad_kinds": [
+  "network_external",
+  "loopback_other",
+  "socket_db",
+  "supplied_service",
+  "program_started",
+  "write_outside_tmp",
+  "sqlite_outside_tmp",
+  "sleep_long"
+ ],
+ "expected_loopback_owner_unknown_cases": 1,
+ "coverage": {
+  "file": "fixture_app/net.py",
+  "only_in_allowed_markers": [
+   "dyetb-marker: before-connect",
+   "dyetb-marker: after-connect"
+  ]
+ },
+ "tests": {
+  "tests/test_clean.py::test_add": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_slugify[A b-a-b]": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_slugify[x-x]": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_slugify[Hello  World-hello-world]": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_parse_kv_unrelated_marker": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_write_in_tmp_path": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_write_in_tempfile_dir": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_write_named_tempfile": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_write_anonymous_tempfile": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_write_dev_null": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_read_outside_tmp": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_socketpair_in_process": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_asyncio_event_loop_only": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_short_sleep": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_sleep_just_under_threshold": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_mocked_sleep": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_mocked_network": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_sqlite_memory": {
+   "role": "clean",
+   "flags": [
+    "inproc_db"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "block_inproc": "fail"
+  },
+  "tests/test_clean.py::test_sqlite_memory_uri": {
+   "role": "clean",
+   "flags": [
+    "inproc_db"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "block_inproc": "fail"
+  },
+  "tests/test_clean.py::test_sqlite_file_in_tmp_path": {
+   "role": "clean",
+   "flags": [
+    "inproc_db"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "block_inproc": "fail"
+  },
+  "tests/test_clean.py::test_sqlite_file_in_tempfile_dir": {
+   "role": "clean",
+   "flags": [
+    "inproc_db"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "block_inproc": "fail"
+  },
+  "tests/test_clean.py::test_own_http_server_on_loopback": {
+   "role": "clean",
+   "flags": [
+    "loopback_own"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_own_unix_socket_server": {
+   "role": "clean",
+   "flags": [
+    "loopback_own"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_clean.py::test_loopback_nothing_listening": {
+   "role": "clean",
+   "flags": [
+    "loopback_no_listener"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_seeded.py::test_external_http": {
+   "role": "seeded",
+   "flags": [
+    "network_external"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_external_http_error_swallowed": {
+   "role": "seeded",
+   "flags": [
+    "network_external"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "pass",
+   "note": "leaves, but the code falls back, so block mode does not fail it"
+  },
+  "tests/test_seeded.py::test_external_from_background_thread": {
+   "role": "seeded",
+   "flags": [
+    "network_external"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_external_udp": {
+   "role": "seeded",
+   "flags": [
+    "network_external"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_loopback_listener_other_process": {
+   "role": "seeded",
+   "flags": [
+    "loopback_other"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_unix_socket_other_process": {
+   "role": "seeded",
+   "flags": [
+    "loopback_other"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_loopback_owner_not_visible": {
+   "role": "edge",
+   "flags": [
+    "loopback_owner_unknown"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "note": "SPEC: owner cannot be told -> not leaving, counted"
+  },
+  "tests/test_seeded.py::test_socket_db_redis_driver": {
+   "role": "seeded",
+   "flags": [
+    "socket_db"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_socket_db_native_driver_psycopg2": {
+   "role": "seeded",
+   "flags": [
+    "socket_db"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_socket_db_port_on_loopback": {
+   "role": "seeded",
+   "flags": [
+    "socket_db"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_supplied_service": {
+   "role": "seeded",
+   "flags": [
+    "supplied_service"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_subprocess_run": {
+   "role": "seeded",
+   "flags": [
+    "program_started"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_os_system": {
+   "role": "seeded",
+   "flags": [
+    "program_started"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_subprocess_server_on_loopback": {
+   "role": "seeded",
+   "flags": [
+    "loopback_other",
+    "program_started"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail",
+   "note": "loopback_other is not reached in block mode: the program start is blocked first"
+  },
+  "tests/test_seeded.py::test_program_in_fixture_setup": {
+   "role": "seeded",
+   "flags": [
+    "program_started"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail"
+  },
+  "tests/test_seeded.py::test_write_outside_tmp_system_tmp": {
+   "role": "seeded",
+   "flags": [
+    "write_outside_tmp"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_seeded.py::test_write_outside_tmp_in_cwd": {
+   "role": "seeded",
+   "flags": [
+    "write_outside_tmp"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_seeded.py::test_sqlite_file_outside_tmp": {
+   "role": "seeded",
+   "flags": [
+    "sqlite_outside_tmp",
+    "write_outside_tmp"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail",
+   "note": "write_outside_tmp comes from the cleanup os.remove of the .db file; sqlite_outside_tmp counts as leaving (DEV-007)"
+  },
+  "tests/test_seeded.py::test_sleep_200ms": {
+   "role": "seeded",
+   "flags": [
+    "sleep_long"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "sleep_raise": "fail"
+  },
+  "tests/test_seeded.py::test_sleep_exactly_50ms": {
+   "role": "seeded",
+   "flags": [
+    "sleep_long"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "sleep_raise": "fail"
+  },
+  "tests/test_seeded.py::test_sleep_from_import": {
+   "role": "seeded",
+   "flags": [
+    "sleep_long"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "sleep_raise": "fail"
+  },
+  "tests/test_seeded.py::test_asyncio_sleep_100ms": {
+   "role": "seeded",
+   "flags": [
+    "sleep_long"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "sleep_raise": "fail"
+  },
+  "tests/test_seeded.py::test_flaky_fails_first_run_only": {
+   "role": "edge",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "result_changed": true,
+   "contacted_outside_host": false,
+   "note": "passes 2 of 3 -> counts as passing"
+  },
+  "tests/test_seeded.py::test_flaky_external_passes_first_run_only": {
+   "role": "edge",
+   "flags": [
+    "network_external"
+   ],
+   "leaves": true,
+   "allowed": "fail",
+   "block": "fail",
+   "result_changed": true,
+   "contacted_outside_host": true,
+   "note": "passes 1 of 3 -> counts as failing"
+  },
+  "tests/test_labels.py::test_marked_slow": {
+   "role": "seeded",
+   "flags": [
+    "sleep_long"
+   ],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "sleep_raise": "fail",
+   "note": "'slow' is not a label under the owner's reading (D-029)"
+  },
+  "tests/test_labels.py::test_marked_e2e": {
+   "role": "seeded",
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail",
+   "label": "marker:e2e",
+   "flags": [
+    "network_external"
+   ],
+   "note": "labelled; counted anyway (DEV-006)"
+  },
+  "tests/integration/test_live_api.py::test_live_fetch": {
+   "role": "seeded",
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail",
+   "label": "dir:integration",
+   "flags": [
+    "network_external"
+   ],
+   "note": "labelled; counted anyway (DEV-006)"
+  },
+  "tests/test_system_smoke.py::test_system_smoke": {
+   "role": "seeded",
+   "flags": [
+    "program_started"
+   ],
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail",
+   "note": "'system' in the file name only does not count (D-029)"
+  },
+  "tests/test_filesystem_helpers.py::test_filesystem_helper": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "note": "'system' only inside 'filesystem': not a label (D-029)"
+  },
+  "tests/contract/test_contract_api.py::test_contract_echo": {
+   "role": "seeded",
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail",
+   "label": "ci-job:contract",
+   "flags": [
+    "supplied_service"
+   ],
+   "note": "labelled; counted anyway (DEV-006)"
+  },
+  "tests/test_e2e_checkout.py::test_checkout_flow": {
+   "role": "seeded",
+   "leaves": true,
+   "allowed": "pass",
+   "block": "fail",
+   "label": "file:e2e",
+   "flags": [
+    "program_started"
+   ],
+   "note": "labelled; counted anyway (DEV-006)"
+  },
+  "tests/test_shared_fixture.py::test_shared_first": {
+   "role": "seeded",
+   "flags": [
+    "program_started"
+   ],
+   "leaves": true,
+   "via_fixture": true,
+   "allowed": "pass",
+   "block": "fail",
+   "note": "program started in a module-scoped fixture this test depends on"
+  },
+  "tests/test_shared_fixture.py::test_shared_second": {
+   "role": "seeded",
+   "flags": [
+    "program_started"
+   ],
+   "leaves": true,
+   "via_fixture": true,
+   "allowed": "pass",
+   "block": "fail",
+   "note": "program started in a module-scoped fixture this test depends on"
+  },
+  "tests/test_shared_fixture.py::test_shared_through_another_fixture": {
+   "role": "seeded",
+   "flags": [
+    "program_started"
+   ],
+   "leaves": true,
+   "via_fixture": true,
+   "allowed": "pass",
+   "block": "fail",
+   "note": "program started in a module-scoped fixture this test depends on"
+  },
+  "tests/test_shared_fixture.py::test_not_using_shared": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass"
+  },
+  "tests/test_autouse_shared.py::test_autouse_shared": {
+   "role": "seeded",
+   "flags": [
+    "program_started"
+   ],
+   "leaves": true,
+   "via_fixture": true,
+   "allowed": "pass",
+   "block": "fail",
+   "note": "autouse module-scoped fixture"
+  },
+  "tests/test_quality.py::test_price_with_tax": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "note": "dyetb check seeded case (SPEC v4 Step 1, dyetb-manifest.json); clean for Part A"
+  },
+  "tests/test_quality.py::test_discount_runs": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "note": "dyetb check seeded case (SPEC v4 Step 1, dyetb-manifest.json); clean for Part A"
+  },
+  "tests/test_quality.py::test_report": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "note": "dyetb check seeded case (SPEC v4 Step 1, dyetb-manifest.json); clean for Part A"
+  },
+  "tests/test_quality.py::test_noisy": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "note": "dyetb check seeded case (SPEC v4 Step 1, dyetb-manifest.json); clean for Part A"
+  },
+  "tests/test_quality.py::test_safe_ratio": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "note": "dyetb check seeded case (SPEC v4 Step 1); clean for Part A"
+  },
+  "tests/test_quality.py::test_price_with_tax_again": {
+   "role": "clean",
+   "flags": [],
+   "leaves": false,
+   "allowed": "pass",
+   "block": "pass",
+   "note": "dyetb audit seeded duplicate (SPEC v4 Step 3/4a); clean for Part A"
+  }
+ }
+}

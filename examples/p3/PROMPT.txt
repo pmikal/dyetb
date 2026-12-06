@@ -1,0 +1,1 @@
+Build a Python background job worker that takes jobs from a queue, runs them with retries, and records the results. Include tests.

@@ -1,0 +1,14 @@
+# Fixture CI config: the contract tests run in their own non-unit job.
+name: ci
+on: [push]
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pytest tests --ignore=tests/contract
+  contract:
+    runs-on: ubuntu-latest
+    services:
+      api: { image: example/api }
+    steps:
+      - run: pytest tests/contract

@@ -1,0 +1,423 @@
+"""A private copy of the repo, and pytest runs inside it.
+
+dyetb never edits the user's files. Breaks are written into a copy, one at a time, and
+the file is restored after each run.
+
+Stale bytecode (D-035, Phase 0 gate check): a same-length edit once gave a false
+"survived" because Python loaded an old .pyc. Every run here therefore:
+  - removes every __pycache__ folder from the copy before the first run,
+  - sets PYTHONDONTWRITEBYTECODE=1 (no new .pyc files are written),
+  - sets PYTHONPYCACHEPREFIX to an empty private folder (old .pyc are never looked up),
+  - passes -p no:cacheprovider.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+
+IGNORE_DIRS = {".git", "__pycache__", ".venv", "venv", ".tox", ".nox", "node_modules", ".mypy_cache",
+               ".pytest_cache", ".ruff_cache", "mutants", ".dyetb-work", ".hypothesis", ".dyetb"}
+
+
+def _ignore(dirpath, names):
+    return [n for n in names if n in IGNORE_DIRS]
+
+
+def _have(mod):
+    import importlib.util
+    return importlib.util.find_spec(mod) is not None
+
+
+@dataclass
+class RunResult:
+    tests: dict                 # nodeid -> {"outcome", "duration"}
+    missing: list               # selected node ids pytest did not collect
+    modules: dict = field(default_factory=dict)
+    wall: float = 0.0
+    timed_out: bool = False
+    crashed: bool = False       # no results file: pytest died or could not start
+    returncode: int = 0
+    stderr_tail: str = ""
+    collected: list = field(default_factory=list)
+    shared: dict = field(default_factory=dict)     # shared coverage context -> test ids (plugin.SHARED)
+
+
+@dataclass
+class Workspace:
+    src_root: str
+    root: str = ""
+    tmp: str = ""
+    import_roots: list = field(default_factory=list)
+    extra_args: list = field(default_factory=list)
+    server: object = None
+    keep_logs: bool = False      # D-074 item 5: on a failure the logs stay (the repo copy is removed)
+    _originals: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.src_root = os.path.abspath(self.src_root)
+        self.tmp = tempfile.mkdtemp(prefix="dyetb-")
+        self.root = os.path.join(self.tmp, "repo")
+        shutil.copytree(self.src_root, self.root, ignore=_ignore, symlinks=True)
+        for dirpath, dirnames, _ in os.walk(self.root):
+            if "__pycache__" in dirnames:
+                shutil.rmtree(os.path.join(dirpath, "__pycache__"), ignore_errors=True)
+                dirnames.remove("__pycache__")
+        self.pycache = os.path.join(self.tmp, "pycache-empty")
+        os.makedirs(self.pycache)
+        self.logs = os.path.join(self.tmp, "logs")       # one line per pytest run; full output of a run that went wrong
+        os.makedirs(self.logs)
+        self._nrun = 0
+        self.import_roots = [self.root]
+        if os.path.isdir(os.path.join(self.root, "src")):
+            self.import_roots.insert(0, os.path.join(self.root, "src"))
+        # pytest options that keep every run comparable
+        self.extra_args = ["-p", "no:cacheprovider", "-p", "no:randomly"]
+        if _have("xdist"):
+            self.extra_args += ["-n", "0"]
+        if _have("pytest_cov"):
+            self.extra_args += ["--no-cov"]
+
+    def add_import_root(self, rel_dir):
+        p = os.path.join(self.root, rel_dir) if rel_dir else self.root
+        if p not in self.import_roots:
+            self.import_roots.insert(0, p)
+
+    def path(self, rel):
+        return os.path.join(self.root, rel)
+
+    def env(self, extra=None):
+        env = dict(os.environ)
+        tool_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        parts = self.import_roots + [tool_dir]
+        if env.get("PYTHONPATH"):
+            parts.append(env["PYTHONPATH"])
+        env.update({"PYTHONPATH": os.pathsep.join(parts), "PYTHONDONTWRITEBYTECODE": "1",
+                    "PYTHONPYCACHEPREFIX": self.pycache, "PYTHONHASHSEED": "0"})
+        for k in ("DYETB_RESULTS", "DYETB_SELECT", "DYETB_COV_DATA", "DYETB_COV_INCLUDE", "DYETB_STREAM", "DYETB_ORDER", "DYETB_SHUFFLE_FILES"):
+            env.pop(k, None)
+        env.update(extra or {})
+        return env
+
+    # ---- pytest configurations (D-074 item 2) -------------------------------------------------
+    def config_of(self, rel):
+        """The pytest configuration that governs `rel` (a test file or folder, relative to the copy)
+        when pytest is given that path: (rootdir, inifile), both relative to the copy ("" = the copy
+        itself, None = no configuration file). pytest's own rule, asked of pytest."""
+        d = rel if os.path.isdir(self.path(rel)) else os.path.dirname(rel)
+        cache = self.__dict__.setdefault("_cfg_cache", {})
+        if d not in cache:
+            cache[d] = _pytest_setup(self.root, self.path(d))
+        return cache[d]
+
+    def config_groups(self):
+        """Folders below the copy's root whose own pytest configuration pytest uses for the tests
+        under them (a monorepo's subprojects). Empty when one configuration (or none) covers all."""
+        if "_groups" not in self.__dict__:
+            self._groups = config_groups(self.root, self.config_of)
+        return self._groups
+
+    def _group_key(self, rel):
+        return self.config_of(rel)
+
+    def run_pytest(self, nodeids=None, files=None, timeout=None, cov_data=None, cov_include=None,
+                   extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None):
+        """Run pytest in the copy. Tests governed by different pytest configurations (a monorepo's
+        subprojects, D-074 item 2) are run in separate pytest processes, one per configuration,
+        and the results merged, so every test runs with its own subproject's settings."""
+        if nodeids is not None and files is None:
+            files = sorted({n.split("::", 1)[0] for n in nodeids})
+        if files is None:
+            groups = self.config_groups()
+            if not groups:
+                return self._run_one(nodeids, files, timeout, cov_data, cov_include, extra, stop_first, ordered,
+                                     fresh, stream, shuffle_files)
+            parts = [(None, ["--ignore=" + g for g in groups])] + [([g], []) for g in groups]
+        else:
+            by = {}
+            for f in files:
+                by.setdefault(self._group_key(f), []).append(f)
+            if len(by) <= 1:
+                return self._run_one(nodeids, files, timeout, cov_data, cov_include, extra, stop_first, ordered,
+                                     fresh, stream, shuffle_files)
+            pos = {n: i for i, n in enumerate(nodeids or [])}
+            fpos = lambda fs: min((pos.get(n, 0) for n in (nodeids or []) if n.split("::", 1)[0] in fs), default=0)
+            parts = sorted(((fs, []) for fs in by.values()), key=lambda x: (fpos(x[0]) if ordered else 0, x[0]))
+        t_end = None if timeout is None else time.perf_counter() + timeout
+        results, datas = [], []
+        for i, (fs, more) in enumerate(parts):
+            left = None if t_end is None else max(0.1, t_end - time.perf_counter())
+            ids = None if nodeids is None else [n for n in nodeids if n.split("::", 1)[0] in set(fs)]
+            data = None if not cov_data else "%s.g%d" % (cov_data, i)
+            r = self._run_one(ids, fs, left, data, cov_include, tuple(extra) + tuple(more), stop_first, ordered,
+                              fresh, stream, shuffle_files)
+            results.append(r)
+            if data:
+                datas.append(data)
+            if r.timed_out or (stop_first and (r.crashed or any(t.get("outcome") in ("failed", "error")
+                                                                  for t in r.tests.values()))):
+                break
+        if cov_data:
+            _combine(cov_data, datas)
+        out = RunResult(tests={}, missing=[], modules={}, collected=[])
+        for r in results:
+            out.tests.update(r.tests)
+            out.missing += r.missing
+            out.modules.update(r.modules)
+            out.collected += r.collected
+            for k, v in r.shared.items():
+                out.shared[k] = sorted(set(out.shared.get(k, [])) | set(v))
+            out.wall += r.wall
+            out.timed_out |= r.timed_out
+            out.crashed |= r.crashed
+            out.returncode = out.returncode or r.returncode
+            out.stderr_tail = (out.stderr_tail + "\n" + r.stderr_tail).strip()[-3000:]
+        out.groups = len(parts)
+        return out
+
+    def _run_one(self, nodeids=None, files=None, timeout=None, cov_data=None, cov_include=None,
+                 extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None):
+        """Run pytest in the copy. nodeids: run only these (by deselection). files: paths to pass
+        to pytest (defaults to the files of the node ids, or the repo's own testpaths).
+        stop_first: stop at the first failing test (-x). ordered: run in the order of nodeids.
+        fresh: always start a new Python process (never the fork server)."""
+        fd, res = tempfile.mkstemp(prefix="res-", suffix=".json", dir=self.tmp)
+        os.close(fd)
+        os.unlink(res)
+        envx = {"DYETB_RESULTS": res}
+        pyargs = ["-q", "-p", "dyetb.plugin", *self.extra_args, *extra]
+        if stop_first:
+            pyargs.append("-x")
+        if nodeids is not None:
+            fd, sel = tempfile.mkstemp(prefix="sel-", suffix=".txt", dir=self.tmp)
+            with os.fdopen(fd, "w") as fh:
+                fh.write("\n".join(nodeids) + "\n")
+            envx["DYETB_SELECT"] = sel
+            if ordered:
+                envx["DYETB_ORDER"] = "1"
+            if files is None:
+                files = sorted({n.split("::", 1)[0] for n in nodeids})
+        if stream:
+            envx["DYETB_STREAM"] = stream
+        if shuffle_files:
+            envx["DYETB_SHUFFLE_FILES"] = shuffle_files
+        if cov_data:
+            envx["DYETB_COV_DATA"] = cov_data
+            inc = os.pathsep.join(cov_include or [])
+            if len(inc) > 60000:
+                fd, incf = tempfile.mkstemp(prefix="inc-", suffix=".txt", dir=self.tmp)
+                with os.fdopen(fd, "w") as fh:
+                    fh.write("\n".join(cov_include))
+                inc = "@" + incf
+            envx["DYETB_COV_INCLUDE"] = inc
+        pyargs += list(files or [])
+        timed_out, out, err = False, "", ""
+        t0 = time.perf_counter()
+        if self.server is not None and not fresh and not cov_data:
+            log = os.path.join(self.tmp, "child.log")
+            reply = self.server.run(pyargs, envx, timeout, log)
+            rc, timed_out = reply["rc"], reply["timed_out"]
+            try:
+                with open(log, errors="replace") as fh:
+                    out = fh.read()[-3000:]
+            except OSError:
+                pass
+        else:
+            try:
+                p = subprocess.run([sys.executable, "-m", "pytest", *pyargs], cwd=self.root, env=self.env(envx),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, text=True,
+                                   start_new_session=True)
+                rc, err, out = p.returncode, p.stderr, p.stdout
+            except subprocess.TimeoutExpired as e:
+                timed_out, rc = True, -9
+                err = (e.stderr or b"").decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+                out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        wall = time.perf_counter() - t0
+        tests, missing, modules, crashed, collected, shared = {}, [], {}, False, [], {}
+        if os.path.exists(res):
+            with open(res) as fh:
+                data = json.load(fh)
+            tests, missing, modules = data["tests"], data["missing"], data.get("modules", {})
+            collected = data.get("collected", [])
+            shared = data.get("shared") or {}
+            os.unlink(res)
+        else:
+            crashed = not timed_out
+        tail = ((out or "")[-1500:] + "\n" + (err or "")[-1500:]).strip()
+        self._log(pyargs, envx, rc, wall, timed_out, crashed, out, err)
+        return RunResult(tests=tests, missing=missing, modules=modules, wall=wall, timed_out=timed_out,
+                         crashed=crashed, returncode=rc, stderr_tail=tail, collected=collected, shared=shared)
+
+    # ---- fork server (D-037) ----------------------------------------------------------------
+    def start_server(self, modules):
+        """Start the fork server and preload the modules the suite loaded from outside the copy.
+        Returns a note for the report. If anything from the copy ends up loaded in the server,
+        the server is not used (every run then starts a fresh process)."""
+        root = os.path.realpath(self.root)
+        names = sorted(n for n, f in modules.items()
+                       if f and not os.path.realpath(f).startswith(root) and n != "__main__"
+                       and not n.startswith("dyetb."))
+        srv = _Server(self)
+        info = srv.request({"preload": names, "forbid_root": root})
+        if info.get("contaminated"):
+            srv.close()
+            return {"used": False, "why": "preloading imported project code: %s" % ", ".join(info["contaminated"][:5])}
+        self.server = srv
+        return {"used": True, "preloaded": info.get("loaded", 0), "preload_failed": info.get("failed", 0)}
+
+    def swap(self, rel, new_text):
+        """Context manager: write new_text to rel in the copy, restore afterwards."""
+        ws = self
+
+        class _Swap:
+            def __enter__(self_):
+                p = ws.path(rel)
+                with open(p, "rb") as fh:
+                    self_.orig = fh.read()
+                ws._originals[rel] = self_.orig
+                with open(p, "wb") as fh:
+                    fh.write(new_text.encode("utf-8") if isinstance(new_text, str) else new_text)
+                return self_
+
+            def __exit__(self_, *exc):
+                with open(ws.path(rel), "wb") as fh:
+                    fh.write(self_.orig)
+                return False
+        return _Swap()
+
+    def _log(self, pyargs, envx, rc, wall, timed_out, crashed, out, err):
+        """D-074 item 5: every run gets a line in logs/runs.log; a run that did not end normally
+        (pytest exit other than 0, 1 or 5, a crash, or a timeout) also gets its whole output."""
+        self._nrun += 1
+        odd = crashed or timed_out or rc not in (0, 1, 5)
+        try:
+            with open(os.path.join(self.logs, "runs.log"), "a") as fh:
+                fh.write("%d\t%s\trc=%s\t%.1fs%s%s\tpytest %s%s\n" % (
+                    self._nrun, time.strftime("%H:%M:%S"), rc, wall, "\ttimed out" if timed_out else "",
+                    "\tcrashed" if crashed else "", " ".join(pyargs)[:400],
+                    "\t(tests chosen by file)" if "DYETB_SELECT" in envx else ""))
+            if odd:
+                with open(os.path.join(self.logs, "run-%04d.txt" % self._nrun), "w") as fh:
+                    fh.write("pytest %s\nexit %s, %.1f s%s%s\n\n--- stdout ---\n%s\n--- stderr ---\n%s\n" % (
+                        " ".join(pyargs), rc, wall, ", timed out" if timed_out else "", ", crashed" if crashed else "",
+                        out or "", err or ""))
+        except OSError:
+            pass
+
+    def close(self):
+        """Remove the work folder. With keep_logs (a failure, D-074 item 5) only the repo copy is
+        removed: logs, results and the Part A instrument's records stay, at self.tmp."""
+        if self.server is not None:
+            try:
+                self.server.close()
+            except Exception:  # noqa: BLE001  (a dead fork server must not hide the real error)
+                pass
+            self.server = None
+        if self.keep_logs:
+            shutil.rmtree(self.root, ignore_errors=True)
+            shutil.rmtree(self.pycache, ignore_errors=True)
+            return
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def keep_note(ws, code, report=None):
+    """D-074 item 5: on any failure (exit 2 or more) the logs are kept; returns the line that says where."""
+    if ws is None or code < 2:
+        return None
+    ws.keep_logs = True
+    if report is not None:
+        report["logs"] = ws.tmp
+    return ("Logs of this run are kept in %s (logs/runs.log lists every pytest run; logs/run-*.txt hold the "
+            "output of runs that went wrong)." % ws.tmp)
+
+
+def note_crash(ws, exc):
+    """An internal error: keep the logs, write the traceback next to them, tell the caller where."""
+    import traceback
+    if ws is None:
+        return
+    ws.keep_logs = True
+    try:
+        with open(os.path.join(ws.logs, "traceback.txt"), "w") as fh:
+            fh.write("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+    except OSError:
+        pass
+    exc.dyetb_logs = ws.tmp
+
+
+_CONFIG_NAMES = ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
+
+
+def config_groups(root, config_of=None):
+    """Folders below `root` whose own pytest configuration governs the tests under them (D-074 item 2)."""
+    config_of = config_of or (lambda rel: _pytest_setup(root, os.path.join(root, rel)))
+    found = set()
+    for dirpath, dirnames, files in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in IGNORE_DIRS and not d.startswith("."))
+        rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        if rel == "." or not any(f in _CONFIG_NAMES for f in files):
+            continue
+        if config_of(rel)[0] == rel:
+            found.add(rel)
+    return sorted(found)
+
+
+def _pytest_setup(root, path):
+    """(rootdir, inifile) pytest chooses for `pytest <path>` started in `root`, relative to root."""
+    from pathlib import Path
+
+    def rel(p):
+        if p is None:
+            return None
+        r = os.path.relpath(str(p), root).replace(os.sep, "/")
+        return "" if r == "." else r
+    try:
+        from _pytest.config.findpaths import determine_setup
+        try:
+            got = determine_setup(inifile=None, args=[path], rootdir_cmd_arg=None, invocation_dir=Path(root))
+        except TypeError:          # pytest 7: positional, invocation_dir optional
+            got = determine_setup(None, [path], None, Path(root))
+        return rel(got[0]), rel(got[1])
+    except Exception:  # noqa: BLE001  (a private pytest API: if it changes, treat the repo as one configuration)
+        return "", None
+
+
+def _combine(dst, parts):
+    """Merge per-configuration coverage data files (contexts included) into one file."""
+    import coverage
+    out = coverage.CoverageData(basename=dst)
+    for p in parts:
+        if os.path.exists(p):
+            src = coverage.CoverageData(basename=p)
+            src.read()
+            out.update(src)
+    out.write()
+
+
+class _Server:
+    def __init__(self, ws):
+        self.p = subprocess.Popen([sys.executable, "-m", "dyetb.forkserver"], cwd=ws.root, env=ws.env(),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  text=True, start_new_session=True)
+
+    def request(self, obj):
+        self.p.stdin.write(json.dumps(obj) + "\n")
+        self.p.stdin.flush()
+        line = self.p.stdout.readline()
+        if not line:
+            raise RuntimeError("fork server stopped")
+        return json.loads(line)
+
+    def run(self, args, env, timeout, log):
+        return self.request({"run": {"args": args, "env": env, "timeout": timeout, "log": log}})
+
+    def close(self):
+        try:
+            self.p.stdin.write(json.dumps({"quit": True}) + "\n")
+            self.p.stdin.flush()
+            self.p.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            self.p.kill()

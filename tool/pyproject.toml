@@ -1,0 +1,17 @@
+[project]
+name = "dyetb"
+version = "0.1.0"
+description = "dyetb tests your tests: mutation testing on changes (Google's practice) and mutation-guided test acceptance (Meta's practice), for pytest."
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = ["coverage>=7.4", "pytest>=7.4"]
+
+[project.scripts]
+dyetb = "dyetb.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["dyetb", "dyetb_parta"]

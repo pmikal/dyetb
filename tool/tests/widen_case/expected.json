@@ -1,0 +1,2 @@
+{"narrow_test_files": 1, "wide_test_files": 4, "survivors_before": 1, "survivors_after": 0,
+ "lines_no_test_before": 2, "lines_no_test_after": 0, "rescued_by": ["tests/test_doubled.py::test_doubled"], "same_as_full": true}

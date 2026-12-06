@@ -1,0 +1,1 @@
+Build a Python scheduled task that finds users whose subscription expires in 7 days and sends each one a reminder email. Include tests.

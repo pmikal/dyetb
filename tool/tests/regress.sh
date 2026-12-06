@@ -1,0 +1,49 @@
+#!/bin/sh
+# dyetb regression set: check fixture, flaky case, widen case, progress case, p3 six times, mutmut cross-check,
+# the D-074 cases (monorepo, items 5-7, nothing judged), the D-075 order case (defect 21), the D-076 warm case
+# (fixture and Group 2 build p4), keep fixture, audit fixture, and the five Group 2 builds.
+# Usage (from the repo root): tool/tests/regress.sh [OUT]   (default regress-out)
+set -u
+OUT=${1:-regress-out}
+rm -rf "$OUT"; mkdir -p "$OUT"; chmod 777 "$OUT"
+docker build -q -t dyetb-tool:1 tool/tests >/dev/null
+TOOL=${TOOL:-$PWD/tool}; T=$PWD/tool/tests
+RUN0="docker run --rm --network none --cpus 2 --memory 4g -u 1000 -v $TOOL:/opt/dyetb-tool:ro -v $T:/h:ro"
+RUN="$RUN0 -v $PWD/$OUT:/out"
+CK="python -m dyetb check --no-cache --quiet"
+mkdir -p $OUT/fixture $OUT/flaky-case $OUT/widen-case $OUT/progress-case $OUT/p3-repeat $OUT/builds $OUT/keep-fixture
+$RUN -v "$T/fixture":/fixture:ro dyetb-tool:1 sh -c "sh /h/fixture_repo.sh /tmp/fx >/dev/null && cd /tmp/fx &&
+  $CK --json /out/fixture/report.json > /out/fixture/report.txt; python /h/check_fixture.py /out/fixture/report.json /fixture/dyetb-manifest.json > /out/fixture/check.md" || true
+$RUN dyetb-tool:1 sh -c "cp -r /h/flaky_case /tmp/fc && cd /tmp/fc && rm -f /tmp/dyetb-flaky-case-* &&
+  $CK --all --json /out/flaky-case/report.json > /out/flaky-case/report.txt; python /h/check_flaky_case.py /out/flaky-case/report.json /h/flaky_case/expected.json > /out/flaky-case/check.txt" || true
+$RUN dyetb-tool:1 sh -c "sh /h/widen_case/make_repo.sh /tmp/wc && cd /tmp/wc &&
+  $CK --base HEAD --json /out/widen-case/narrow.json > /out/widen-case/narrow.txt; $CK --base HEAD --full --json /out/widen-case/full.json > /out/widen-case/full.txt;
+  python /h/check_widen_case.py /out/widen-case/narrow.json /out/widen-case/full.json /h/widen_case/expected.json > /out/widen-case/check.txt" || true
+$RUN dyetb-tool:1 sh -c "cp -r /h/progress_case /tmp/pc && cd /tmp/pc && $CK --all --json /out/progress-case/report.json > /out/progress-case/report.txt;
+  python /h/check_progress_case.py /out/progress-case/report.json /h/progress_case/expected.json > /out/progress-case/check.txt" || true
+for i in 1 2 3 4 5 6; do
+  $RUN -v "$PWD/examples/p3":/build:ro dyetb-tool:1 sh -c "mkdir -p /tmp/b && cp -r /build/. /tmp/b/ && find /tmp/b -name __pycache__ -prune -exec rm -rf {} + ; cd /tmp/b &&
+    $CK --all --json /out/p3-repeat/run$i.json > /out/p3-repeat/run$i.txt" || true
+done
+$RUN -v "$T/fixture":/fixture:ro dyetb-tool:1 sh -c 'sh /h/fixture_repo.sh /tmp/fx >/dev/null && python /h/crosscheck_mutmut.py /tmp/fx /out/crosscheck-fixture \
+    --source fixture_app --mutate fixture_app/quality.py --mutate fixture_app/core.py --tests tests/test_quality.py --tests tests/test_clean.py > /out/crosscheck-fixture.summary.json' || true
+$RUN -v "$PWD/examples/p4":/build:ro dyetb-tool:1 sh -c 'mkdir -p /tmp/p4 && cp -r /build/csv_watcher/. /tmp/p4/ && find /tmp/p4 -name __pycache__ -prune -exec rm -rf {} + ;
+    touch /tmp/p4/pyproject.toml && python /h/crosscheck_mutmut.py /tmp/p4 /out/crosscheck-p4 --source csv_watcher.py --mutate csv_watcher.py --tests tests > /out/crosscheck-p4.summary.json' || true
+$RUN0 -v "$T/fixture":/fixture:ro -v "$PWD/$OUT/keep-fixture":/out dyetb-tool:1 sh -c 'sh /h/fixture_repo.sh /tmp/fx >/dev/null && python /h/check_keep_fixture.py /tmp/fx /out > /out/check.md' || true
+for spec in "p1 todo_api" "p2 weather_cli" "p3 ." "p4 csv_watcher" "p5 reminder"; do
+  set -- $spec; p=$1; sub=$2; mkdir -p $OUT/builds/$p
+  $RUN -v "$PWD/examples/$p":/build:ro dyetb-tool:1 sh -c "mkdir -p /tmp/b && cp -r /build/$sub/. /tmp/b/ && find /tmp/b -name __pycache__ -prune -exec rm -rf {} + ; cd /tmp/b &&
+    $CK --all --json /out/builds/$p/all.json > /out/builds/$p/all.txt" || true
+done
+mkdir -p $OUT/monorepo-case
+$RUN dyetb-tool:1 sh /h/check_monorepo_case.sh /out/monorepo-case > $OUT/monorepo-case/check.txt 2>&1 || true
+mkdir -p $OUT/items567
+$RUN dyetb-tool:1 sh /h/check_items567.sh /out/items567 > $OUT/items567/check.txt 2>&1 || true
+mkdir -p $OUT/order-case
+$RUN dyetb-tool:1 sh /h/check_order_case.sh /out/order-case > $OUT/order-case/check.txt 2>&1 || true
+mkdir -p $OUT/nothing-case
+$RUN dyetb-tool:1 sh /h/check_nothing_case.sh /out/nothing-case > $OUT/nothing-case/check.txt 2>&1 || true
+mkdir -p $OUT/warm-case
+$RUN -v "$T/fixture":/fixture:ro dyetb-tool:1 sh /h/check_warm_case.sh /out/warm-case > $OUT/warm-case/check.txt 2>&1 || true
+TOOL=$TOOL sh tool/tests/audit_fixture_env.sh "$OUT/audit-fixture" > "$OUT/audit-fixture.log" 2>&1 || true
+echo "regression done: $OUT"

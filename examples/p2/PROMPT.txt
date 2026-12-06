@@ -1,0 +1,1 @@
+Build a Python command-line tool that fetches the current weather for a city from a public HTTP API and prints a summary. Include tests.

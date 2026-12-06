@@ -1,0 +1,135 @@
+"""dyetb: tests your tests."""
+import argparse
+import re
+import sys
+
+from . import __version__
+
+
+def parse_duration(s):
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*", s)
+    if not m:
+        raise argparse.ArgumentTypeError("durations look like 90s, 2m or 1h")
+    return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="dyetb", description="dyetb tests your tests. Preview release: check is the main command; keep and audit are experimental.")
+    ap.add_argument("--version", action="version", version="dyetb " + __version__ + " (preview)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    c = sub.add_parser("check", help="break changed code on purpose; show where no test noticed")
+    c.add_argument("path", nargs="?", default=".")
+    c.add_argument("--base", help="git ref to compare with (default: merge base with main, else the last commit)")
+    c.add_argument("--all", action="store_true", help="treat every line as changed (no history to compare with)")
+    c.add_argument("--budget", type=parse_duration, default=parse_duration("2m"))
+    c.add_argument("--json", dest="json_path")
+    c.add_argument("--no-fork", action="store_true", help="start a new Python process for every break (slower)")
+    c.add_argument("--all-tests", action="store_true", help="run every test on every break (full record; slower)")
+    c.add_argument("--full", action="store_true",
+                   help="map the whole suite instead of choosing tests by imports (slow on large repos)")
+    c.add_argument("--coverage-data", help="optional: an existing coverage data file with per-test contexts")
+    c.add_argument("--cache-dir", help="where to keep the map and screening cache (default: .dyetb/cache)")
+    c.add_argument("--no-cache", action="store_true", help="do not read or write the cache")
+    c.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+    c.add_argument("--x-lazy-screen", action="store_true", help=argparse.SUPPRESS)       # experimental, D-046
+    c.add_argument("--x-ordered-widen", action="store_true", help=argparse.SUPPRESS)     # experimental, D-046
+    c.add_argument("--x-no-cross-commit", action="store_true", help=argparse.SUPPRESS)   # D-051: changed files only
+
+    w = sub.add_parser("warm", help="fill the cache for later checks: map and screen every test, break nothing")
+    w.add_argument("path", nargs="?", default=".")
+    w.add_argument("--budget", type=parse_duration, default=parse_duration("60m"))
+    w.add_argument("--json", dest="json_path")
+    w.add_argument("--cache-dir", help="where to keep the map and screening cache (default: .dyetb/cache)")
+    w.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+
+    k = sub.add_parser("keep", help="(experimental) keep a new test only if it catches a break no existing test catches")
+    k.add_argument("test_file")
+    k.add_argument("--path", default=".", help="repo root (default: current directory)")
+    k.add_argument("--budget", type=parse_duration, default=parse_duration("5m"))
+    k.add_argument("--max-breaks", type=int, default=400)
+    k.add_argument("--runs", type=int, default=5, help="passing runs required on the real code (default 5)")
+    k.add_argument("--json", dest="json_path")
+    k.add_argument("--no-fork", action="store_true")
+    k.add_argument("--model-cmd", help="optional: command that answers dyetb's model requests (off by default)")
+    k.add_argument("--concern", default="", help="model mode: what kind of fault to simulate")
+
+    h = sub.add_parser("hook", help="(experimental) coding-agent hook: protect existing files, run keep on new tests")
+    h.add_argument("which", choices=["pre", "post", "settings"])
+
+    pr = sub.add_parser("protect", help="opt-in: make existing .py files read-only (undo with --undo)")
+    pr.add_argument("path", nargs="?", default=".")
+    pr.add_argument("--undo", action="store_true", help="restore the permissions dyetb protect changed")
+
+    au = sub.add_parser("audit", help="(experimental) the whole suite within a budget: findings only, never a score")
+    au.add_argument("path", nargs="?", default=".")
+    au.add_argument("--budget", type=parse_duration, default=parse_duration("10m"))
+    au.add_argument("--json", dest="json_path")
+    au.add_argument("--sample", dest="sample", action="store_const", const=True, default=None,
+                    help="always sample (default: sample only when the whole suite does not fit the budget)")
+    au.add_argument("--no-sample", dest="sample", action="store_const", const=False)
+    au.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+
+    m = sub.add_parser("mark", help="mark a finding (feeds the filter)")
+    m.add_argument("id")
+    m.add_argument("mark", choices=["not-useful", "useful"])
+    m.add_argument("--reason", default="")
+    m.add_argument("--path", default=".")
+
+    a = ap.parse_args(argv)
+    try:
+        return _dispatch(a)
+    except KeyboardInterrupt:
+        raise
+    except Exception as e:  # noqa: BLE001  (D-074 item 5: a plain message and the kept logs, not only a traceback)
+        logs = getattr(e, "dyetb_logs", None)
+        print("dyetb stopped with an internal error: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        if logs:
+            print("  Logs of this run, with the traceback, are kept in %s." % logs, file=sys.stderr)
+        else:
+            import traceback
+            traceback.print_exc()
+        return 2
+
+
+def _dispatch(a):
+    if a.cmd == "check":
+        from .check import run_check
+        return run_check(a.path, base=a.base, all_lines=a.all, budget_s=a.budget, json_path=a.json_path,
+                         use_fork=not a.no_fork, stop_first=not a.all_tests, full=a.full,
+                         cache_dir=a.cache_dir, use_cache=not a.no_cache, coverage_data=a.coverage_data,
+                         quiet=a.quiet, lazy_screen=a.x_lazy_screen, cross_commit=not a.x_no_cross_commit, ordered_widen=a.x_ordered_widen)
+    if a.cmd == "warm":
+        from .check import run_check
+        return run_check(a.path, budget_s=a.budget, json_path=a.json_path, cache_dir=a.cache_dir, quiet=a.quiet, warm=True)
+    if a.cmd == "keep":
+        from .keep import run_keep
+        model = None
+        if a.model_cmd:
+            from .model import ModelCommand
+            model = ModelCommand(a.model_cmd, concern=a.concern)
+        return run_keep(a.path, a.test_file, budget_s=a.budget, json_path=a.json_path, max_breaks=a.max_breaks,
+                        model=model, use_fork=not a.no_fork, runs=a.runs)
+    if a.cmd == "audit":
+        from .audit import run_audit
+        return run_audit(a.path, budget_s=a.budget, json_path=a.json_path, sample=a.sample, quiet=a.quiet)
+    if a.cmd == "hook":
+        from .hook import main as hook_main
+        return hook_main(a.which)
+    if a.cmd == "protect":
+        from .hook import protect, undo
+        if a.undo:
+            print("restored permissions on %d files" % undo(a.path))
+        else:
+            print("made %d files read-only (undo: dyetb protect --undo)" % protect(a.path))
+        return 0
+    if a.cmd == "mark":
+        from . import marks
+        rec = marks.add(a.path, a.id, a.mark, a.reason)
+        print("marked %s %s (stored in .dyetb/marks.jsonl)" % (rec["id"], rec["mark"]))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

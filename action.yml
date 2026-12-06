@@ -1,0 +1,178 @@
+name: dyetb check
+description: >-
+  Break the pull request's changed Python lines on purpose and report where no test noticed.
+  Report only: findings never fail the job; the job fails only if dyetb itself cannot run.
+author: dyetb
+branding:
+  icon: check-square
+  color: gray-dark
+
+inputs:
+  base:
+    description: Git ref or commit to compare with. Default, the pull request's base commit.
+    default: ""
+  budget:
+    description: Time dyetb may spend (dyetb's --budget, e.g. 20m). Setup time is not included.
+    default: 20m
+  python-version:
+    description: Python version to set up with actions/setup-python. Empty, use the Python already on PATH.
+    default: "3.12"
+  pytest-args:
+    description: Extra pytest arguments, passed to every pytest run dyetb makes (through PYTEST_ADDOPTS).
+    default: ""
+  path:
+    description: The project folder inside the repository (its tests and pytest configuration).
+    default: .
+  install:
+    description: >-
+      Shell command that installs the project's test dependencies, run in `path`.
+      "auto": pip install -r for requirements*.txt files, else pip install -e . if there is a pyproject.toml
+      or setup.py. "none": install nothing (the workflow did it already).
+    default: auto
+  mode:
+    description: >-
+      "check": check the pull request (default). "warm": fill the cache for later checks, mapping and screening
+      every test, with no breaks and no comment (for the warm-up workflow).
+    default: check
+  feedback:
+    description: >-
+      "true": also post each finding as a comment on its line, inviting a thumbs-up (useful) or thumbs-down
+      (not useful) reaction, and read earlier reactions into dyetb marks before checking. Off by default.
+    default: "false"
+  cache:
+    description: '"true": restore and save the map and screening cache with the Actions cache.'
+    default: "true"
+  github-token:
+    description: Token used to post the comment (needs pull-requests write).
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: dyetb's exit code (0 every break noticed, 1 findings, 2 could not run, 3 budget ran out, 4 nothing judged).
+    value: ${{ steps.run.outputs.exit-code }}
+  findings:
+    description: Number of findings shown.
+    value: ${{ steps.run.outputs.findings }}
+  report:
+    description: Path of the JSON report.
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      if: inputs.python-version != ''
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install dyetb
+      shell: bash
+      run: |
+        python -m pip install --disable-pip-version-check -q "${{ github.action_path }}/tool"
+        python - <<'EOF' >> "$GITHUB_OUTPUT"
+        import sys, dyetb, hashlib, os
+        print("cache-prefix=dyetb-%s-f%s-%s-py%d.%d-%s-" % (dyetb.__version__, dyetb.CACHE_FORMAT, os.environ["RUNNER_OS"],
+              sys.version_info[0], sys.version_info[1], hashlib.sha1(os.path.normpath(os.environ["P"]).encode()).hexdigest()[:8]))
+        EOF
+      env:
+        P: ${{ inputs.path }}
+      id: setup
+
+    - name: Install the project's test dependencies
+      if: inputs.install != 'none'
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        INSTALL: ${{ inputs.install }}
+      run: |
+        if [ "$INSTALL" != auto ]; then bash -c "$INSTALL"; exit $?; fi
+        reqs=$(ls requirements*.txt 2>/dev/null || true)
+        if [ -n "$reqs" ]; then for r in $reqs; do python -m pip install --disable-pip-version-check -q -r "$r"; done
+        elif [ -f pyproject.toml ] || [ -f setup.py ]; then python -m pip install --disable-pip-version-check -q -e .
+        else echo "dyetb: no requirements*.txt, pyproject.toml or setup.py in ${{ inputs.path }}; installing nothing"; fi
+
+    - name: Restore the dyetb cache
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ inputs.path }}/.dyetb/cache
+        key: ${{ steps.setup.outputs.cache-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ${{ steps.setup.outputs.cache-prefix }}
+
+    - name: Read reactions into dyetb marks
+      if: inputs.feedback == 'true' && inputs.mode == 'check' && github.event.pull_request.number
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        DYETB_PATH: ${{ inputs.path }}
+        DYETB_OUT: ${{ runner.temp }}/dyetb-out
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: python "${{ github.action_path }}/action/feedback.py" collect
+
+    - name: Run dyetb
+      id: run
+      shell: bash
+      env:
+        DYETB_MODE: ${{ inputs.mode }}
+        DYETB_PATH: ${{ inputs.path }}
+        DYETB_BASE: ${{ inputs.base }}
+        DYETB_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        DYETB_BUDGET: ${{ inputs.budget }}
+        DYETB_OUT: ${{ runner.temp }}/dyetb-out
+        PYTEST_ADDOPTS: ${{ inputs.pytest-args }}
+      run: bash "${{ github.action_path }}/action/run.sh"
+
+    - name: Comment on each finding's line
+      if: always() && inputs.feedback == 'true' && inputs.mode == 'check' && github.event.pull_request.number
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        DYETB_PATH: ${{ inputs.path }}
+        DYETB_OUT: ${{ runner.temp }}/dyetb-out
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: python "${{ github.action_path }}/action/feedback.py" post
+
+    - name: Post the report
+      if: always() && inputs.mode == 'check'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        DYETB_PATH: ${{ inputs.path }}
+        DYETB_OUT: ${{ runner.temp }}/dyetb-out
+        DYETB_BUDGET: ${{ inputs.budget }}
+        DYETB_FEEDBACK: ${{ inputs.feedback }}
+        DYETB_BASE_INPUT: ${{ inputs.base }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        ARTIFACT_NAME: ${{ steps.setup.outputs.cache-prefix }}${{ github.run_attempt }}
+      run: python "${{ github.action_path }}/action/comment.py"
+
+    - name: Upload the report and logs
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.setup.outputs.cache-prefix }}${{ github.run_attempt }}
+        path: ${{ runner.temp }}/dyetb-out
+        if-no-files-found: warn
+
+    - name: Save the dyetb cache
+      if: always() && inputs.cache == 'true' && hashFiles(format('{0}/.dyetb/cache/**', inputs.path)) != ''
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ inputs.path }}/.dyetb/cache
+        key: ${{ steps.setup.outputs.cache-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+
+    - name: Fail only if dyetb itself could not run
+      if: always()
+      shell: bash
+      env:
+        RC: ${{ steps.run.outputs.exit-code }}
+        KIND: ${{ steps.run.outputs.kind }}
+      run: |
+        case "$KIND" in
+          could_not_run|crashed|"") echo "::error::dyetb could not run (exit ${RC:-none}); the reason is in the comment and the artifact"; exit 1 ;;
+          *) echo "dyetb finished: $KIND (exit $RC). Report only: this never fails the job." ;;
+        esac

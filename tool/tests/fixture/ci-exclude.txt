@@ -1,0 +1,3 @@
+# Tests in a separate non-unit CI job, read by hand from .github/workflows/ci.yml.
+# Format: <nodeid prefix><TAB><job name>
+tests/contract/	contract

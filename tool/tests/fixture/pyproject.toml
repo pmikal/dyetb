@@ -1,0 +1,14 @@
+[project]
+name = "fixture-app"
+version = "0.0.0"
+description = "Fixture repo for the dyetb Part A instrument check. Clean and seeded-bad tests."
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "slow: not a label under the owner's reading (D-029)",
+  "e2e: labelled end-to-end (excluded)",
+  "smoke: an unrelated marker (does not exclude)",
+]

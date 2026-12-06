@@ -1,0 +1,5 @@
+from pkg.calc import clamp
+
+
+def test_clamp_low():
+    assert clamp(-5, 0, 10) == 0

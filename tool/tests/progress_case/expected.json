@@ -1,0 +1,8 @@
+{
+ "about": "dyetb check --all on progress_case (D-050 item 5). Line 8: bar passed into a nested function, traced to tqdm: filtered. Lines 20-21: tqdm wraps a loop: the loop is still broken. Line 26: a dict .update(): not filtered, survives. Line 31: a parameter named bar that is a dict at its only call site: not filtered, survives.",
+ "file": "prog/work.py",
+ "filtered": {"8": "progress"},
+ "survivors_shown": [26, 31],
+ "caught": [7, 21],
+ "not_filtered": [20, 21, 26, 31]
+}

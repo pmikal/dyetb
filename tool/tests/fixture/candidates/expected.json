@@ -1,0 +1,25 @@
+{
+ "about": "Expected dyetb keep verdicts on the fixture (SPEC v4 Step 2). The candidates live outside tests/ so the suite never collects them.",
+ "candidates/test_cand_keep.py": {
+  "verdict": "kept",
+  "reason_starts": "catches"
+ },
+ "candidates/test_cand_fails.py": {
+  "verdict": "rejected",
+  "reason_starts": "fails on the real code",
+  "survivors_listed": true
+ },
+ "candidates/test_cand_nothing.py": {
+  "verdict": "rejected",
+  "reason_starts": "catches nothing",
+  "survivors_listed": true
+ },
+ "candidates/test_cand_repeat.py": {
+  "verdict": "rejected",
+  "reason_starts": "adds no new catching power"
+ },
+ "candidates/test_cand_flaky.py": {
+  "verdict": "rejected",
+  "reason_starts": "flaky"
+ }
+}
