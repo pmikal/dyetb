@@ -21,6 +21,12 @@ def is_repo(root):
     return _git(root, "rev-parse", "--is-inside-work-tree", check=False) == "true"
 
 
+def is_test_name(rel):
+    """A test file by its name alone (test_*.py, *_test.py, conftest.py), whatever folder it is in."""
+    name = rel.replace("\\", "/").split("/")[-1]
+    return any(fnmatch.fnmatch(name, p) for p in TEST_FILE_PATTERNS)
+
+
 def is_test_path(rel):
     parts = rel.replace("\\", "/").split("/")
     name = parts[-1]
@@ -50,8 +56,10 @@ def default_base(root):
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
-def changed_lines(root, base):
-    """{relpath: sorted added/modified line numbers} for non-test .py files, working tree vs base."""
+def changed_lines(root, base, is_source=None):
+    """{relpath: sorted added/modified line numbers} for non-test .py files, working tree vs base.
+    is_source(rel): which .py files count (default: not is_test_path)."""
+    is_source = is_source or (lambda rel: not is_test_path(rel))
     # --relative: paths from `root`, and only files under it, when root is a folder inside the git
     # repo (a monorepo's subproject); without it git names files from the repo's top
     out = _git(root, "diff", "--relative", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=AMR", base, "--", "*.py")
@@ -60,7 +68,7 @@ def changed_lines(root, base):
         if line.startswith("+++ "):
             path = line[4:]
             cur = None if path == "/dev/null" else path[2:] if path.startswith("b/") else path
-            if cur is not None and (is_test_path(cur) or not cur.endswith(".py")):
+            if cur is not None and (not is_source(cur) or not cur.endswith(".py")):
                 cur = None
             continue
         m = HUNK.match(line)
@@ -69,15 +77,16 @@ def changed_lines(root, base):
             files.setdefault(cur, set()).update(range(start, start + n))
     # untracked new .py files count as wholly changed
     for rel in (_git(root, "ls-files", "--others", "--exclude-standard", "--", "*.py", check=False) or "").splitlines():
-        if rel and not is_test_path(rel):
+        if rel and is_source(rel):
             with open(os.path.join(root, rel), "rb") as fh:
                 n = fh.read().count(b"\n") + 1
             files.setdefault(rel, set()).update(range(1, n + 1))
     return {k: sorted(v) for k, v in sorted(files.items()) if v}
 
 
-def all_lines(root):
+def all_lines(root, is_source=None):
     """--all: every line of every non-test .py file counts as changed (no history to diff against)."""
+    is_source = is_source or (lambda rel: not is_test_path(rel))
     files = {}
     for dirpath, dirnames, names in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in
@@ -85,8 +94,8 @@ def all_lines(root):
         for n in sorted(names):
             if not n.endswith(".py"):
                 continue
-            rel = os.path.relpath(os.path.join(dirpath, n), root)
-            if is_test_path(rel):
+            rel = os.path.relpath(os.path.join(dirpath, n), root).replace(os.sep, "/")
+            if not is_source(rel):
                 continue
             with open(os.path.join(root, rel), "rb") as fh:
                 count = fh.read().count(b"\n") + 1

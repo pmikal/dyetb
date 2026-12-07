@@ -179,7 +179,19 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
     try:
         for rel in files:
             ws.add_import_root(package_root(ws.root, rel))
-        groups = ws.config_groups()
+        roots = ws.roots
+        if roots is not None and (len(roots) > 1 or roots[0].path or roots[0].cwd or not roots[0].in_process
+                                  or roots[0].pytest_args):
+            # the isolation instrument starts its own pytest in the repo root, with no extra arguments
+            print("dyetb could not run: dyetb audit (experimental) runs the suite from the repo root with python -m pytest,\n"
+                  "  so it cannot use the test roots in %s (%s).\n"
+                  "  dyetb check uses them. Fix: audit one subproject at a time, for example `dyetb audit %s`.\n\n%s"
+                  % (ws.config.where, "; ".join(r.describe() for r in roots), roots[0].path or ".", FOOTER), file=out)
+            keep_note(ws, 2, rep)
+            rep["exit"] = 2
+            _write(json_path, rep)
+            return 2
+        groups = [] if roots is not None else ws.config_groups()
         if groups:   # the traced runs are one pytest process, which cannot apply several configurations
             rep["pytest_configurations"] = groups
             print("dyetb could not run: this folder holds subprojects, each its own pytest root (%s).\n"

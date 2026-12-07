@@ -39,15 +39,9 @@ DECLARATIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import,
 
 
 def load_config(root):
-    path = os.path.join(root, "pyproject.toml")
-    if not os.path.exists(path):
-        return {}
-    try:
-        import tomllib
-    except ImportError:  # Python 3.10
-        return {}
-    with open(path, "rb") as fh:
-        return tomllib.load(fh).get("tool", {}).get("dyetb", {})
+    """The project's dyetb configuration (dyetb/config.py): [tool.dyetb] or .dyetb.toml, validated."""
+    from .config import load
+    return load(root)
 
 
 def per_break_timeout(tests, cmap):
@@ -176,8 +170,11 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
               "budget_s": budget_s, "mode": "warm: map and screen only, no breaks" if warm else "full" if full else "narrow, then wider for every negative verdict"}
 
     pg.phase("finding changed lines")
+    # configured source paths win over detection: every .py file that is not a test by its name is a
+    # candidate, then those outside the source paths are listed, not checked
+    is_src = None if cfg.source is None else (lambda rel: not gitdiff.is_test_name(rel))
     if all_lines:
-        changes, base_ref, how = gitdiff.all_lines(root), None, "--all: every line counts as changed"
+        changes, base_ref, how = gitdiff.all_lines(root, is_src), None, "--all: every line counts as changed"
     else:
         if not gitdiff.is_repo(root):
             print("dyetb could not run: %s is not a git repository (use --all to treat every line as changed)" % root, file=out)
@@ -186,8 +183,12 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             base_ref, how = base, "given with --base"
         else:
             base_ref, how = gitdiff.default_base(root)
-        changes = gitdiff.changed_lines(root, base_ref)
+        changes = gitdiff.changed_lines(root, base_ref, is_src)
     report.update({"base": base_ref, "base_how": how})
+    report["configuration"] = cfg.where
+    if cfg.source is not None:
+        report["outside_source"] = sorted(rel for rel in changes if not cfg.is_source(rel))
+        changes = {rel: ls for rel, ls in changes.items() if cfg.is_source(rel)}
 
     models, parse_errors = {}, []
     for rel in list(changes):
@@ -208,6 +209,10 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         report.update({"files": {}, "breaks": [], "findings": [], "exit": NOTHING_JUDGED,
                        "nothing_judged": "no changed Python lines outside tests"})
         print("dyetb check: no changed Python lines outside tests (base: %s, %s)." % (base_ref, how), file=out)
+        if report.get("outside_source"):
+            print("  %d changed .py file%s outside the source paths in %s, not checked: %s."
+                  % (len(report["outside_source"]), "" if len(report["outside_source"]) == 1 else "s", cfg.where,
+                     ", ".join(report["outside_source"][:5])), file=out)
         print("  No break was tried, so nothing was measured. This is not a pass (exit %d)." % NOTHING_JUDGED, file=out)
         print("\n" + FOOTER, file=out)
         _write_json(json_path, report)
@@ -257,9 +262,12 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         for rel in changes:
             ws.add_import_root(package_root(ws.root, rel))
         groups = ws.config_groups()
-        if groups:      # each subproject's tests run with its own pytest configuration
+        if groups and ws.roots is None:      # each subproject's tests run with its own pytest configuration
             report["pytest_configurations"] = groups
-            pg.note("subprojects run on their own (own pytest configuration or project file): %s" % ", ".join(groups))
+        if ws.roots is not None:
+            report["test_roots"] = [{"path": r.path, "command": list(r.command), "cwd": r.cwd} for r in ws.roots]
+        report["setup"] = ("from %s: " % cfg.where if cfg.where else "detected (no dyetb configuration): ") + ws.detected()
+        pg.note(report["setup"])
         pg.phase("choosing tests")
         t_mark = time.perf_counter()
         cache = Cache(cache_dir or os.path.join(root, ".dyetb", "cache"), state_key(ws.root), enabled=use_cache)
@@ -294,7 +302,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 wide = [f for f in wide if f in collectable]
                 # never silently: each test file left out, and why
                 blind = set(getattr(graph, "blind", []))
-                uncollected = [dict(file=f, **_why_uncollected(f, got.get("failed") or {})) for f in dropped if f not in blind]
+                uncollected = [dict(file=f, **_why_uncollected(f, got.get("failed") or {}, ws.config)) for f in dropped if f not in blind]
                 report["selection_not_collected"] = uncollected
                 report["selection_not_collected_by_repo_config"] = [x["file"] for x in uncollected if x["kind"] == "config"]
                 if uncollected:
@@ -1159,11 +1167,15 @@ def _name_matcher(changes):
 UNCOLLECTED = "not judged: a test file that imports this code failed to collect"
 CONFIG_EXCLUDED = ("not collected by the repo's pytest configuration (testpaths, python_files, norecursedirs "
                    "or collect_ignore)")
+ROOTS_EXCLUDED = "under none of the test roots in the dyetb configuration (%s)"
 
 
-def _why_uncollected(f, failed):
-    """Why test file `f` was not collected: the collection error pytest gave for it (or for a folder
-    or conftest.py over it), else the repo's pytest configuration left it out."""
+def _why_uncollected(f, failed, cfg=None):
+    """Why test file `f` was not collected: under none of the configured test roots; the collection
+    error pytest gave for it (or for a folder or conftest.py over it); else the repo's pytest
+    configuration left it out. Only "error" blocks judging."""
+    if cfg is not None and cfg.roots is not None and cfg.root_of(f) is None:
+        return {"kind": "roots", "reason": ROOTS_EXCLUDED % cfg.where}
     parts = f.split("/")
     for i in range(len(parts), -1, -1):
         k = "/".join(parts[:i]) or "."
@@ -1365,9 +1377,12 @@ def _print_report(r, out):
     execu = sum(f["executable"] for f in files.values())
     lines_word = lambda ls: "line" if len(ls) == 1 else "lines"
     p("dyetb check: %s (%d with code) in %s (base: %s)" % (n_(changed, "changed line"), execu, n_(len(files), "file"), r["base_how"]))
-    if r.get("pytest_configurations"):
-        p("  Subprojects, each run in a pytest process of its own with its own settings: %s"
-          % ", ".join(r["pytest_configurations"]))
+    if r.get("setup"):
+        p("  Setup %s" % r["setup"])
+    if r.get("outside_source"):
+        p("  %s outside the configured source paths, not checked: %s"
+          % (n_(len(r["outside_source"]), "changed file is", "changed files are"), ", ".join(r["outside_source"][:5])
+             + (" and %d more" % (len(r["outside_source"]) - 5) if len(r["outside_source"]) > 5 else "")))
     p("  %s run by tests; %s run by no test" % (n_(cnt.get("reached", 0) + cnt.get("nothing_to_break", 0)
                                                  + cnt.get("not_tried_budget", 0) + cnt.get("not_judged_unreliable", 0),
                                                  "line is", "lines are"),
@@ -1383,7 +1398,8 @@ def _print_report(r, out):
         p("  %s that import%s the changed code %s not collected (%s; listed below)"
           % (n_(len(nu), "test file"), "s" if len(nu) == 1 else "", "was" if len(nu) == 1 else "were",
              "; ".join(w for w in ("%d with a collection error" % kinds["error"] if kinds.get("error") else "",
-                                   "%d left out by the repo's pytest configuration" % kinds["config"] if kinds.get("config") else "")
+                                   "%d left out by the repo's pytest configuration" % kinds["config"] if kinds.get("config") else "",
+                                   "%d under none of the configured test roots" % kinds["roots"] if kinds.get("roots") else "")
                        if w)))
     if cnt.get("not_judged_uncollected"):
         p("  %s not judged: a test file that imports %s failed to collect (listed below)"
@@ -1488,6 +1504,10 @@ def _print_report(r, out):
         p("")
     if any(x["kind"] == "config" for x in nu):
         p("Files the repo's pytest configuration leaves out are listed only; the repo does not run them either,")
+        p("so they do not stop dyetb from judging the lines they import.")
+        p("")
+    if any(x["kind"] == "roots" for x in nu):
+        p("Files under none of the configured test roots are listed only; the configuration leaves them out,")
         p("so they do not stop dyetb from judging the lines they import.")
         p("")
     if nju.get("lines"):

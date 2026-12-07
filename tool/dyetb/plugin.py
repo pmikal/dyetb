@@ -31,21 +31,23 @@ SHARED = "@"
 
 
 def _rid(nodeid):
-    """Test ids relative to the folder pytest was started in (dyetb's copy of the repo),
-    not to pytest's rootdir. In a monorepo pytest takes its rootdir from the subproject's own
-    configuration, so its ids lack the subproject's folder; dyetb names every file from the repo root."""
+    """Test ids relative to dyetb's copy of the repo (DYETB_REPO_ROOT; else the folder pytest was
+    started in), not to pytest's rootdir. In a monorepo pytest takes its rootdir from the subproject's
+    own configuration, so its ids lack the subproject's folder, and a configured test root may start
+    pytest in a folder of its own; dyetb names every file from the repo root."""
     f = _STATE["rid"]
     return f(nodeid) if f else nodeid
 
 
 def _set_rid(config):
     try:
-        root, inv = str(config.rootpath), str(config.invocation_params.dir)
+        root, inv = str(config.rootpath), os.environ.get("DYETB_REPO_ROOT") or str(config.invocation_params.dir)
         _STATE["rootdir"] = root
         _STATE["inifile"] = str(config.inipath) if config.inipath else None
     except AttributeError:     # pytest < 6.1
         return
-    if os.path.realpath(root) == os.path.realpath(inv):
+    root, inv = os.path.realpath(root), os.path.realpath(inv)
+    if root == inv:
         return
 
     def fn(nodeid):

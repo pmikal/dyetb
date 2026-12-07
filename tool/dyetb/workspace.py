@@ -57,10 +57,14 @@ class Workspace:
     extra_args: list = field(default_factory=list)
     server: object = None
     keep_logs: bool = False      # on a failure the logs stay (the repo copy is removed)
+    config: object = None        # dyetb/config.py Config; read from src_root when not given
     _originals: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.src_root = os.path.abspath(self.src_root)
+        if self.config is None:
+            from .config import load
+            self.config = load(self.src_root)       # before the copy: a configuration error costs nothing
         self.tmp = tempfile.mkdtemp(prefix="dyetb-")
         self.root = os.path.join(self.tmp, "repo")
         shutil.copytree(self.src_root, self.root, ignore=_ignore, symlinks=True)
@@ -76,6 +80,9 @@ class Workspace:
         self.import_roots = [self.root]
         if os.path.isdir(os.path.join(self.root, "src")):
             self.import_roots.insert(0, os.path.join(self.root, "src"))
+        for s in self.config.source or ():      # a configured source folder of top-level modules is importable
+            if os.path.isdir(self.path(s)) and not os.path.exists(self.path(s + "/__init__.py")):
+                self.add_import_root(s)
         # pytest options that keep every run comparable
         self.extra_args = ["-p", "no:cacheprovider", "-p", "no:randomly"]
         if _have("xdist"):
@@ -99,6 +106,7 @@ class Workspace:
             parts.append(env["PYTHONPATH"])
         env.update({"PYTHONPATH": os.pathsep.join(parts), "PYTHONDONTWRITEBYTECODE": "1",
                     "PYTHONPYCACHEPREFIX": self.pycache, "PYTHONHASHSEED": "0"})
+        env["DYETB_REPO_ROOT"] = self.root       # test ids are named from here, whatever folder pytest starts in
         for k in ("DYETB_RESULTS", "DYETB_SELECT", "DYETB_COV_DATA", "DYETB_COV_INCLUDE", "DYETB_STREAM", "DYETB_ORDER", "DYETB_SHUFFLE_FILES"):
             env.pop(k, None)
         env.update(extra or {})
@@ -115,19 +123,45 @@ class Workspace:
             cache[d] = _pytest_setup(self.root, self.path(d))
         return cache[d]
 
+    @property
+    def roots(self):
+        """The configured test roots (dyetb/config.py Root), or None: detected."""
+        return self.config.roots
+
     def config_groups(self):
         """Folders below the copy's root whose own pytest configuration pytest uses for the tests
-        under them (a monorepo's subprojects). Empty when one configuration (or none) covers all."""
+        under them (a monorepo's subprojects). Empty when one configuration (or none) covers all.
+        With configured roots: the roots' folders ("" = the repo root)."""
+        if self.roots is not None:
+            return [r.path for r in self.roots]
         if "_groups" not in self.__dict__:
             self._groups = config_groups(self.root, self.config_of)
         return self._groups
 
     def group_of(self, rel):
-        """The subproject folder (config_groups) `rel` is in, or "" for the rest of the repo."""
+        """The subproject folder (config_groups) `rel` is in, or "" for the rest of the repo.
+        With configured roots: the root's folder, or None when `rel` is under no root."""
+        if self.roots is not None:
+            r = self.config.root_of(rel)
+            return None if r is None else r.path
         return max((g for g in self.config_groups() if rel == g or rel.startswith(g + "/")), key=len, default="")
 
     def _group_key(self, rel):
+        if self.roots is not None:
+            return (self.group_of(rel),)
         return (self.group_of(rel), self.config_of(rel))
+
+    def detected(self):
+        """One line: what dyetb uses when no configuration says otherwise (or what the configuration says)."""
+        if self.roots is not None:
+            roots = "; ".join(r.describe() for r in self.roots)
+        else:
+            groups = self.config_groups()
+            roots = "the repo root" + (" and the subprojects %s, each in a pytest process of its own" % ", ".join(groups)
+                                       if groups else "") + "; command: python -m pytest, started in the repo root"
+        src = ", ".join(self.config.source) if self.config.source is not None else \
+            "every .py file outside tests (tests: test_*.py, *_test.py, conftest.py, and folders named tests, test or testing)"
+        return "test roots: %s. Source: %s." % (roots, src)
 
     def run_pytest(self, nodeids=None, files=None, timeout=None, cov_data=None, cov_include=None,
                    extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None):
@@ -136,30 +170,39 @@ class Workspace:
         and the results merged, so every test runs with its own subproject's settings."""
         if nodeids is not None and files is None:
             files = sorted({n.split("::", 1)[0] for n in nodeids})
+        outside = []        # with configured roots: files under no root are not run
         if files is None:
             groups = self.config_groups()
-            if not groups:
+            if self.roots is not None:
+                parts = [([r.path or "."], [], r) for r in self.roots]
+            elif not groups:
                 return self._run_one(nodeids, files, timeout, cov_data, cov_include, extra, stop_first, ordered,
                                      fresh, stream, shuffle_files)
-            parts = [(None, ["--ignore=" + g for g in groups])] + [([g], []) for g in groups]
+            else:
+                parts = [(None, ["--ignore=" + g for g in groups], None)] + [([g], [], None) for g in groups]
         else:
             by = {}
             for f in files:
-                by.setdefault(self._group_key(f), []).append(f)
-            if len(by) <= 1:
+                k = self._group_key(f)
+                if k[0] is None:
+                    outside.append(f)
+                    continue
+                by.setdefault(k, []).append(f)
+            if len(by) <= 1 and self.roots is None:
                 return self._run_one(nodeids, files, timeout, cov_data, cov_include, extra, stop_first, ordered,
                                      fresh, stream, shuffle_files)
             pos = {n: i for i, n in enumerate(nodeids or [])}
             fpos = lambda fs: min((pos.get(n, 0) for n in (nodeids or []) if n.split("::", 1)[0] in fs), default=0)
-            parts = sorted(((fs, []) for fs in by.values()), key=lambda x: (fpos(x[0]) if ordered else 0, x[0]))
+            parts = sorted(((fs, [], None if self.roots is None else self.config.root_of(fs[0])) for fs in by.values()),
+                           key=lambda x: (fpos(x[0]) if ordered else 0, x[0]))
         t_end = None if timeout is None else time.perf_counter() + timeout
         results, datas = [], []
-        for i, (fs, more) in enumerate(parts):
+        for i, (fs, more, root) in enumerate(parts):
             left = None if t_end is None else max(0.1, t_end - time.perf_counter())
             ids = None if nodeids is None else [n for n in nodeids if n.split("::", 1)[0] in set(fs)]
             data = None if not cov_data else "%s.g%d" % (cov_data, i)
             r = self._run_one(ids, fs, left, data, cov_include, tuple(extra) + tuple(more), stop_first, ordered,
-                              fresh, stream, shuffle_files)
+                              fresh, stream, shuffle_files, root=root)
             results.append(r)
             if data:
                 datas.append(data)
@@ -169,6 +212,7 @@ class Workspace:
         if cov_data and not any(r.timed_out for r in results):     # a run cut short is not used; do not spend time merging it
             _combine(cov_data, datas)
         out = RunResult(tests={}, missing=[], modules={}, collected=[])
+        out.missing += [n for n in nodeids or () if n.split("::", 1)[0] in set(outside)]
         for r in results:
             out.tests.update(r.tests)
             out.missing += r.missing
@@ -186,16 +230,18 @@ class Workspace:
         return out
 
     def _run_one(self, nodeids=None, files=None, timeout=None, cov_data=None, cov_include=None,
-                 extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None):
+                 extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None, root=None):
         """Run pytest in the copy. nodeids: run only these (by deselection). files: paths to pass
         to pytest (defaults to the files of the node ids, or the repo's own testpaths).
         stop_first: stop at the first failing test (-x). ordered: run in the order of nodeids.
-        fresh: always start a new Python process (never the fork server)."""
+        fresh: always start a new Python process (never the fork server).
+        root: a configured test root (its command and the folder pytest starts in); None: detected."""
         fd, res = tempfile.mkstemp(prefix="res-", suffix=".json", dir=self.tmp)
         os.close(fd)
         os.unlink(res)
         envx = {"DYETB_RESULTS": res}
         pyargs = ["-q", "-p", "dyetb.plugin", *self.extra_args, *extra]
+        cwd = self.path(root.cwd) if root is not None and root.cwd else self.root
         if stop_first:
             pyargs.append("-x")
         if nodeids is not None:
@@ -220,12 +266,16 @@ class Workspace:
                     fh.write("\n".join(cov_include))
                 inc = "@" + incf
             envx["DYETB_COV_INCLUDE"] = inc
-        pyargs += list(files or [])
+        # paths are named from the repo root; pytest is given them from the folder it starts in
+        pyargs += [p if cwd == self.root else os.path.relpath(self.path(p), cwd) for p in (files or [])]
+        if root is not None:
+            pyargs = list(root.pytest_args) + pyargs
+        own = root is None or root.in_process
         timed_out, out, err = False, "", ""
         t0 = time.perf_counter()
-        if self.server is not None and not fresh and not cov_data:
+        if self.server is not None and not fresh and not cov_data and own:
             log = os.path.join(self.tmp, "child.log")
-            reply = self.server.run(pyargs, envx, timeout, log)
+            reply = self.server.run(pyargs, envx, timeout, log, cwd)
             rc, timed_out = reply["rc"], reply["timed_out"]
             try:
                 with open(log, errors="replace") as fh:
@@ -233,11 +283,16 @@ class Workspace:
             except OSError:
                 pass
         else:
-            p = subprocess.Popen([sys.executable, "-m", "pytest", *pyargs], cwd=self.root, env=self.env(envx),
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+            argv = [sys.executable, "-m", "pytest"] if root is None else root.argv()
             try:
-                out, err = p.communicate(timeout=timeout)
-                rc = p.returncode
+                p = subprocess.Popen([*argv, *pyargs], cwd=cwd, env=self.env(envx),
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+            except OSError as e:        # a configured command that is not there
+                p, rc, err = None, 127, "the configured command %r could not start: %s" % (" ".join(argv), e)
+            try:
+                if p is not None:
+                    out, err = p.communicate(timeout=timeout)
+                    rc = p.returncode
             except subprocess.TimeoutExpired:
                 # stop the whole process group: a child that still holds the output pipes would
                 # otherwise keep dyetb waiting past its budget
@@ -452,8 +507,8 @@ class _Server:
             raise RuntimeError("fork server stopped")
         return json.loads(line)
 
-    def run(self, args, env, timeout, log):
-        return self.request({"run": {"args": args, "env": env, "timeout": timeout, "log": log}})
+    def run(self, args, env, timeout, log, cwd=None):
+        return self.request({"run": {"args": args, "env": env, "timeout": timeout, "log": log, "cwd": cwd}})
 
     def close(self):
         try:

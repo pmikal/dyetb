@@ -82,6 +82,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         raise
     except Exception as e:  # noqa: BLE001  (a plain message and the kept logs, not only a traceback)
+        from .config import ConfigError
+        if isinstance(e, ConfigError):      # a configuration that cannot be used: say which key and why
+            print("dyetb could not run: %s" % e, file=sys.stderr)
+            return 2
         logs = getattr(e, "dyetb_logs", None)
         print("dyetb stopped with an internal error: %s: %s" % (type(e).__name__, e), file=sys.stderr)
         if logs:

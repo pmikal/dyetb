@@ -135,6 +135,10 @@ def render():
             L.append("- and %d more (all in the JSON report)" % (len(nc) - 30))
 
     extra = []
+    osrc = rep.get("outside_source") or []
+    if osrc:
+        extra.append("%d changed file%s outside the configured source paths, not checked (%s)"
+                     % (len(osrc), "" if len(osrc) == 1 else "s", ", ".join("`%s`" % f for f in osrc[:5])))
     hidden = rep.get("marked_hidden") or []
     if hidden:
         extra.append("%d finding%s hidden by not-useful marks" % (len(hidden), "" if len(hidden) == 1 else "s"))

@@ -38,7 +38,7 @@ dyetb mark ID not-useful [--reason TEXT]
 4. **Code not worth a test is skipped before any break is made.** Examples are logging, printing, progress-bar updates, sleeps and timeouts, flag definitions, text and messages, `if __name__ == "__main__":` and debug-only code. A progress-bar call such as `bar.update()` is skipped only when `bar` can be traced in the same file to a `tqdm` call (or a known equivalent), never by its name. All the rules are in one readable file, [`dyetb/filter_rules.py`](dyetb/filter_rules.py), and each one says where it comes from.
 5. **Report.** Each break no test noticed is shown in plain words: file, line, what was changed, and that no test noticed. With `--json` you also get the full record, including which test caught which break.
 6. **Exit code:** `0` means every break tried was noticed, `1` means findings, `2` means dyetb could not run, `3` means the budget ran out before the check finished (setup, breaks or the wider check) and nothing was found, `4` means nothing was judged: no break was tried for another reason (for example, no test runs the changed lines), or nothing was found but some lines were not judged (a test that runs the line is unreliable, see point 11; or a test file that imports the code failed to collect, see point 12). dyetb never exits `0` when no break was tried. A CI job can choose whether to fail on `1` and `4`.
-7. **Feedback.** `dyetb mark ID not-useful` hides a finding in later runs. Marks are stored in `.dyetb/marks.jsonl`; commit the file to share marks with your team. To skip a whole family of calls, add patterns to `pyproject.toml`:
+7. **Feedback.** `dyetb mark ID not-useful` hides a finding in later runs. Marks are stored in `.dyetb/marks.jsonl`; commit the file to share marks with your team. To skip a whole family of calls, add patterns to the configuration (point 13), for example in `pyproject.toml`:
    ```toml
    [tool.dyetb]
    arid_calls = ["myapp.audit.*"]
@@ -49,9 +49,26 @@ dyetb mark ID not-useful [--reason TEXT]
    - If breaking runs out of time, dyetb reports how many breaks it tried out of how many were possible.
    - Every pytest run is cut to the time left. A break the budget cuts short is "not tried", never a verdict, and its line is listed apart from lines no test runs.
 9. **Monorepos.** A subproject is a folder with its own pytest configuration (for example `svc_a/pyproject.toml`), or with its own project file (`pyproject.toml`, `setup.py`, `setup.cfg`) and no pytest configuration above it. Each subproject's tests are collected and run in a pytest process of their own, with their own settings, as when pytest is started inside the subproject. So two subprojects' `tests/test_api.py` without `__init__.py` do not clash, and `from conftest import ...` finds the subproject's own conftest. Every file and test is named from the folder dyetb was given. `dyetb check svc_a` checks one subproject. `dyetb audit` runs one subproject at a time.
+   - **Not covered by detection:** pytest starts in the folder dyetb was given, with the command `python -m pytest`. Tests that need to start in their subproject, or need options your Makefile or CI passes, need the configuration (point 13).
 10. **Logs on failure.** When dyetb exits with `2` or more, or stops with an internal error, it keeps its logs (one line per pytest run, the full output of runs that went wrong) and prints where they are. The copy of the repo is removed.
 11. **Unreliable tests are named, never hidden behind "no test noticed".** A test that catches a break and then fails on unchanged code is set aside (point 7 under "Where dyetb differs from those papers"). Tests that depend on test order behave this way: run alone, they fail. If a test that runs a line was set aside while a break of that line was judged, and no other test caught the break, the line is listed as "not judged: a test that runs this line is unreliable", with the test named. Judging one break stops after 5 tests have been set aside, and that break is not judged either.
 12. **No test file is dropped silently.** If a test file that imports the changed code is not collected, the report says how many, names each one and gives the reason: the collection error pytest gave, or that the repo's pytest configuration leaves it out (`testpaths`, `python_files`, `norecursedirs`, `collect_ignore`). A file that failed to collect might notice a break, so no line of a changed module it imports is reported as "no test noticed" or "no test runs": those lines are listed as "not judged: a test file that imports this code failed to collect". A file the repo's pytest configuration leaves out on purpose is listed but does not block judging, since the repo does not run it either. Breaks other tests caught stay caught.
+13. **Configuration (optional).** With no configuration dyetb detects everything itself, and the report says what it detected in one line (`Setup detected (no dyetb configuration): ...`). To set it yourself, use `[tool.dyetb]` in `pyproject.toml`, or a `.dyetb.toml` file with the same keys at the top level, in the folder dyetb is given. Configuration wins over detection.
+    ```toml
+    # .dyetb.toml (in pyproject.toml: [tool.dyetb] and [[tool.dyetb.roots]])
+    source = ["svc/pricing"]          # the code to check
+
+    [[roots]]                         # a test root: its tests run in a pytest process of their own
+    path = "svc"
+    command = ["python", "-m", "pytest", "--rates", "data/rates.json"]   # default: python -m pytest
+    cwd = "svc"                       # the folder pytest starts in (default: the folder dyetb was given)
+    ```
+    - **`source`:** folders or files. A changed `.py` file outside them is listed as "outside the configured source paths, not checked". Inside them, every `.py` file counts as code unless its name is a test file's (`test_*.py`, `*_test.py`, `conftest.py`), whatever folder it is in. A source folder with no `__init__.py` is put on the import path.
+    - **`roots`:** each root's tests are collected and run in a pytest process of their own. When roots are given, only test files under them are used. A test file elsewhere that imports the changed code is listed as "under none of the configured test roots", and does not block judging.
+    - **`command`:** a list, or one string split as a shell would. `python -m pytest ...` runs with dyetb's own Python, and its extra arguments are passed to every run. Any other command (for example the `pytest` script) is run as given. Each run then starts a new process (no fork server). That command's Python needs pytest and coverage, and dyetb's folder is put on its `PYTHONPATH`.
+    - **`cwd`:** the folder pytest starts in. Files and tests are still named from the folder dyetb was given.
+    - `arid_calls` and `disable_rules` (point 7, and the filter rules) go in the same place.
+    - An unknown key, a path outside the folder or missing, or both files at once stops dyetb with exit `2` and says which. `dyetb audit` (experimental) cannot use roots with their own folder or command yet, and says so.
 
 ## `dyetb keep` (experimental)
 

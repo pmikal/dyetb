@@ -45,6 +45,8 @@ def _run(req, out):
             os.dup2(fd, 1)
             os.dup2(fd, 2)
             os.environ.update(req.get("env", {}))
+            if req.get("cwd"):
+                os.chdir(req["cwd"])       # a configured test root may start pytest in its own folder
             import pytest
             rc = pytest.main(req["args"])
             sys.stdout.flush()

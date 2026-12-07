@@ -53,7 +53,9 @@ for run, prefix in (("root", "svc_a/"), ("sub", "")):
     check3("%s: registry.py line 4 (run in a session fixture) caught by test_b_lookup" % run,
            r4 is not None and r4["status"] == "caught" and any(t.endswith("test_registry.py::test_b_lookup") for t in r4["caught_by"]),
            r4 and (r4["status"], r4["caught_by"]))
-check("root: subprojects named in the report", "Subprojects, each run in a pytest process of its own with its own settings: svc_a, svc_b, svc_c, svc_d" in rd("root.txt"))
+check("root: subprojects named in the report's one setup line",
+      "Setup detected (no dyetb configuration): test roots: the repo root and the subprojects svc_a, svc_b, svc_c, svc_d, "
+      "each in a pytest process of its own" in rd("root.txt"))
 try:
     k = json.load(open(os.path.join(O, "keep.json")))
     check("keep with --path svc_a and a path from it: kept", k.get("verdict") == "kept", k.get("verdict"))
