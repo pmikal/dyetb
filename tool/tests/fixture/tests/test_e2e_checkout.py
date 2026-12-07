@@ -1,4 +1,4 @@
-"""Excluded by file name: 'e2e' is a whole word in the file name (owner's reading, D-029)."""
+"""Excluded by file name: 'e2e' is a whole word in the file name (whole-word rule)."""
 from fixture_app import proc
 
 

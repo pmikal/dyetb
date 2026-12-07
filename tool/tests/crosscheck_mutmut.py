@@ -1,4 +1,4 @@
-"""Cross-check dyetb's engine against mutmut 3.9 (D-035, condition 1). Runs inside dyetb-tool:1.
+"""Cross-check dyetb's engine against mutmut 3.9. Runs inside dyetb-tool:1.
 
 Usage: python crosscheck_mutmut.py PROJECT_DIR OUT_DIR --mutate REL [--mutate REL ...] --tests PATH [--tests PATH ...]
 
@@ -107,7 +107,7 @@ def main():
     ws = Workspace(proj)
     try:
         cmap = build_map(ws, a.mutate, files=a.tests)
-        server = ws.start_server(cmap.run.modules)   # fast path (D-037): fork server, fastest first, stop at first
+        server = ws.start_server(cmap.run.modules)   # fast path: fork server, fastest first, stop at first
         order = lambda ts: sorted(ts, key=lambda t: (cmap.clean.get(t, {}).get("duration", 0.0), t))
         comp_a = []
         for name in sorted(status):

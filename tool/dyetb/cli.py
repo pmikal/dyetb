@@ -32,9 +32,9 @@ def main(argv=None):
     c.add_argument("--cache-dir", help="where to keep the map and screening cache (default: .dyetb/cache)")
     c.add_argument("--no-cache", action="store_true", help="do not read or write the cache")
     c.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
-    c.add_argument("--x-lazy-screen", action="store_true", help=argparse.SUPPRESS)       # experimental, D-046
-    c.add_argument("--x-ordered-widen", action="store_true", help=argparse.SUPPRESS)     # experimental, D-046
-    c.add_argument("--x-no-cross-commit", action="store_true", help=argparse.SUPPRESS)   # D-051: changed files only
+    c.add_argument("--x-lazy-screen", action="store_true", help=argparse.SUPPRESS)       # experimental, off by default
+    c.add_argument("--x-ordered-widen", action="store_true", help=argparse.SUPPRESS)     # experimental, off by default
+    c.add_argument("--x-no-cross-commit", action="store_true", help=argparse.SUPPRESS)   # no cross-commit cache: map changed files only
 
     w = sub.add_parser("warm", help="fill the cache for later checks: map and screen every test, break nothing")
     w.add_argument("path", nargs="?", default=".")
@@ -81,7 +81,7 @@ def main(argv=None):
         return _dispatch(a)
     except KeyboardInterrupt:
         raise
-    except Exception as e:  # noqa: BLE001  (D-074 item 5: a plain message and the kept logs, not only a traceback)
+    except Exception as e:  # noqa: BLE001  (a plain message and the kept logs, not only a traceback)
         logs = getattr(e, "dyetb_logs", None)
         print("dyetb stopped with an internal error: %s: %s" % (type(e).__name__, e), file=sys.stderr)
         if logs:

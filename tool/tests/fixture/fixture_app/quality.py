@@ -1,6 +1,6 @@
-"""Seeded cases for dyetb check (SPEC v4 Step 1). Expected results: dyetb-manifest.json.
+"""Seeded cases for dyetb check. Expected results: dyetb-manifest.json.
 
-Pure code: nothing here leaves the process, so the Part A fixture check is unaffected.
+Pure code: nothing here leaves the process, so the isolation instrument fixture check is unaffected.
 """
 import logging
 import time

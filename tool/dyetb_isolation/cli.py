@@ -1,12 +1,12 @@
-"""Thin CLI for the Part A instrument.
+"""Thin CLI for the isolation instrument.
 
-  python -m dyetb_parta run       --repo DIR --out DIR --label NAME --mode trace|block [options] [-- pytest args]
-  python -m dyetb_parta summarize DIR/LABEL --cov-source PKG ...
-  python -m dyetb_parta compare   DIR/ALLOWED DIR/BLOCKED
+  python -m dyetb_isolation run       --repo DIR --out DIR --label NAME --mode trace|block [options] [-- pytest args]
+  python -m dyetb_isolation summarize DIR/LABEL --cov-source PKG ...
+  python -m dyetb_isolation compare   DIR/ALLOWED DIR/BLOCKED
 
 `run` runs pytest N times (default 3) with the plugin, then summarizes.
-Pass rule (SPEC 5.2): a test counts as passing if it passes in at least 2 of 3 runs.
-Coverage (SPEC 5.2): lines from tests that count as passing, taken from the runs in
+Pass rule: a test counts as passing if it passes in at least 2 of 3 runs.
+Coverage: lines from tests that count as passing, taken from the runs in
 which they passed, plus lines run outside any test (imports at collection).
 """
 import argparse
@@ -36,7 +36,7 @@ def cmd_run(a, pytest_args):
     for i in range(1, a.runs + 1):
         rd = os.path.join(label_dir, "run%d" % i)
         os.makedirs(rd, exist_ok=True)
-        cmd = [sys.executable, "-m", "pytest", "-p", "dyetb_parta.plugin", "-p", "no:cacheprovider", "-q",
+        cmd = [sys.executable, "-m", "pytest", "-p", "dyetb_isolation.plugin", "-p", "no:cacheprovider", "-q",
                "--dyetb-mode", a.mode, "--dyetb-out", os.path.join(rd, "tests.jsonl")]
         if a.cov_source:
             cmd += ["--dyetb-cov-data", os.path.join(rd, "coverage.sqlite")]
@@ -93,7 +93,7 @@ def _source_files(repo, sources):
 
 
 def _coverage(runs, passing, repo, sources):
-    """Covered lines from passing tests only (SPEC 5.2)."""
+    """Covered lines from passing tests only."""
     import coverage
     from coverage.data import CoverageData
     files = _source_files(repo, sources)
@@ -163,14 +163,14 @@ def summarize(label_dir, cov_sources, repo=None):
                 "dns_lookups": sorted(set().union(*[x["dns_lookups"] for x in ran])),
             })
         tests[n] = t
-    # DEV-007: every test counts. Labels are detail only.
+    # Every test counts. Labels are detail only.
     allt = {n: t for n, t in tests.items() if "passes" in t}
     passing = {n for n, t in allt.items() if t["counts_as_passing"]}
     test_time = sum(t["duration_s_median"] for t in allt.values())
     leaving = [n for n, t in allt.items() if t["leaves_process"]]
     leaving_direct = [n for n, t in allt.items() if t["leaves_directly"]]
     leaving_fixture_only = [n for n, t in allt.items() if t["leaves_via_fixture"] and not t["leaves_directly"]]
-    # Without SQLite outside temp (DEV-007): a test whose only leave kind is that one does not count.
+    # Without SQLite outside temp: a test whose only leave kind is that one does not count.
     leaving_no_sqlite = [n for n, t in allt.items() if set(t["leave_kinds"]) - {"sqlite_outside_tmp"}]
     leave_time = sum(t["duration_s_median"] for t in allt.values() if t["leaves_process"])
     sleep_time = sum(t["sleep_seconds_median"] for t in allt.values() if not t["leaves_process"])
@@ -193,7 +193,7 @@ def summarize(label_dir, cov_sources, repo=None):
         "result_changed": sorted(n for n, t in allt.items() if t["result_changed"]),
         "loopback_owner_unknown_cases": sum(t["loopback_owner_unknown"] for t in allt.values()),
         "loopback_no_listener_cases": sum(t["loopback_no_listener"] for t in allt.values()),
-        # Detail only, feeds no threshold (DEV-007): in a repo that labels non-unit tests,
+        # Detail only, feeds no threshold: in a repo that labels non-unit tests,
         # how many of the unlabelled tests leave the process.
         "labelled_tests": sum(len(v) for v in labelled.values()),
         "unlabelled_tests": len(unlabelled),
@@ -231,7 +231,7 @@ def compare(allowed_dir, blocked_dir):
                            if "passes" in t and not t["counts_as_passing"]
                            and al["tests"].get(n, {}).get("counts_as_passing"))
     return {"allowed_percent": al["coverage"]["percent"], "blocked_percent": bl["coverage"]["percent"],
-            "drop_pp": drop, "has_problem": drop >= 20.0,  # DEV-007: same rule for Group 1 and Group 2
+            "drop_pp": drop, "has_problem": drop >= 20.0,  # the same rule for every repo
             "lines_lost_count": sum(len(v) for v in lost.values()),
             "lines_gained_count": sum(len(v) for v in gained.values()),
             "lines_lost": lost, "lines_gained": gained,
@@ -244,7 +244,7 @@ def main(argv=None):
     if "--" in argv:
         k = argv.index("--")
         argv, pytest_args = argv[:k], argv[k + 1:]
-    ap = argparse.ArgumentParser(prog="dyetb_parta")
+    ap = argparse.ArgumentParser(prog="dyetb_isolation")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--repo", required=True)

@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import sys
 import time
 
@@ -28,7 +29,7 @@ from .xcache import XCache
 
 # Exit codes (tool/README.md): 0 every break tried was noticed, 1 findings, 2 could not run,
 # 3 the budget ran out before setup finished or before the first break, 4 nothing was judged
-# (no break was tried for another reason; D-074 item 1: never reported as a pass).
+# (no break was tried for another reason; a check that judged nothing is never reported as a pass).
 BUDGET = 3
 NOTHING_JUDGED = 4
 JUDGED = ("caught", "survived", "unstable")      # a break some test actually judged
@@ -50,7 +51,7 @@ def load_config(root):
 
 
 def per_break_timeout(tests, cmap):
-    """dyetb's own rule (D-035): max(5 s, 10 x clean time of the tests being run). Clean time =
+    """dyetb's own rule: max(5 s, 10 x clean time of the tests being run). Clean time =
     their measured durations plus the suite's start-up time from the map run."""
     clean = sum(cmap.clean.get(t, {}).get("duration", 0.0) for t in tests) + cmap.startup
     return max(5.0, 10.0 * clean)
@@ -69,11 +70,11 @@ SCREEN_RUNS = 3
 
 def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progress, startup=0.0, durations=None, xc=None,
                  fixed=None):
-    """Flaky tests must not judge (D-037, D-038): `judges` are run SCREEN_RUNS more times on the real
+    """Flaky tests must not judge: `judges` are run SCREEN_RUNS more times on the real
     code, recording coverage. A judge that does not pass in every run is set aside. A judge counts
     as running a line only if it ran it in every run, including the map run (`lines` is narrowed
     in place). Returns (complete, aside_cov, first_run_tests). Runs are cached by the exact tests.
-    fixed: {rel: {line: tests}} credited from the import graph (D-075 item 1): a module's import runs
+    fixed: {rel: {line: tests}} credited from the import graph: a module's import runs
     the line for every importing test file, but coverage sees only the first import in a process, so
     these are not narrowed."""
     judges = sorted(judges)
@@ -81,7 +82,7 @@ def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progre
     first = {}
     xc = xc if xc is not None else getattr(cache, "xc", None)
     if xc and getattr(xc, "on", False):
-        # D-050 item 8: a test that passed every screening run on an earlier commit, with its own
+        # a test that passed every screening run on an earlier commit, with its own
         # file, conftest files and configuration unchanged, is not screened again here (the
         # survivor guard in run_check screens it again if a "no test noticed" rests on it)
         cached = {t for t in judges if xc.screened_ok(t)}
@@ -157,14 +158,16 @@ def _stmt_lines(models, changes):
 def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, out=None, cap_factor=7,
               use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
               progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False):
-    """lazy_screen, ordered_widen: experimental (D-046), off by default.
-    warm (D-076, `dyetb warm`): treat every line as changed, map every test file that reaches the code
+    """lazy_screen, ordered_widen: experimental, off by default.
+    warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break."""
     if warm:
         all_lines, full, cross_commit, use_cache = True, False, True, True
     out = out or sys.stdout
     t_start = time.perf_counter()
-    deadline = t_start + budget_s
+    # time kept back for finishing after the last run is stopped (writing the report, removing the
+    # copy), so the whole check ends inside the budget: 2% of it, at least 1 s and at most 30 s
+    deadline = t_start + budget_s - min(30.0, max(1.0, 0.02 * budget_s))
     pg = Progress(t_start, progress_stream, quiet)
     root = os.path.abspath(root)
     cfg = load_config(root)
@@ -195,7 +198,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             parse_errors.append({"file": rel, "error": str(e)})
             changes.pop(rel)
     report["parse_errors"] = parse_errors
-    # D-050: blank lines and comment-only lines are not code; they are counted as changed, never judged
+    # blank lines and comment-only lines are not code; they are counted as changed, never judged
     changed_count = {rel: len(lines) for rel, lines in changes.items()}
     changes = {rel: [ln for ln in lines if ln in models[rel].code_lines] for rel, lines in changes.items()}
     no_code = {rel: changed_count[rel] for rel, lines in changes.items() if not lines}
@@ -210,7 +213,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         _write_json(json_path, report)
         return NOTHING_JUDGED
 
-    # D-050 item 7: when no changed line can be broken, say so before building anything
+    # when no changed line can be broken, say so before building anything
     plan = _static_plan(models, changes)
     if plan is not None:
         files = {rel: {"changed": n, "executable": 0, "reached": [], "unreached": [], "import_only": [],
@@ -254,14 +257,14 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         for rel in changes:
             ws.add_import_root(package_root(ws.root, rel))
         groups = ws.config_groups()
-        if groups:      # D-074 item 2: each subproject's tests run with its own pytest configuration
+        if groups:      # each subproject's tests run with its own pytest configuration
             report["pytest_configurations"] = groups
-            pg.note("subprojects with their own pytest configuration: %s (each run with its own settings)" % ", ".join(groups))
+            pg.note("subprojects run on their own (own pytest configuration or project file): %s" % ", ".join(groups))
         pg.phase("choosing tests")
         t_mark = time.perf_counter()
         cache = Cache(cache_dir or os.path.join(root, ".dyetb", "cache"), state_key(ws.root), enabled=use_cache)
         report["cache"] = {"dir": cache.dir, "enabled": bool(cache.dir)}
-        # D-050 item 8: the cross-commit cache rides on the per-commit one (off with --no-cache)
+        # the cross-commit cache rides on the per-commit one (off with --no-cache)
         cache.xc = XCache(cache_dir or os.path.join(root, ".dyetb", "cache"), ws.root, enabled=use_cache and not full and cross_commit)
         cache.from_xc = set()
         import_dirs = sorted({("" if os.path.relpath(p, ws.root) == "." else os.path.relpath(p, ws.root).replace(os.sep, "/"))
@@ -280,7 +283,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 col = ws.run_pytest(extra=("--collect-only",), fresh=True, timeout=max(1.0, deadline - time.perf_counter()))
                 if col.timed_out:
                     return finish(3, _setup_unfinished(report, "collecting the tests", "pytest --collect-only"))
-                got = {"collected": col.collected}
+                got = {"collected": col.collected, "failed": col.collect_failed}
                 if col.collected:
                     cache.put("collect", {"what": "default"}, got)
             collectable = {n.split("::", 1)[0] for n in got["collected"]}
@@ -289,9 +292,19 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 dropped = sorted(set(wide) - collectable)
                 narrow = [f for f in narrow if f in collectable]
                 wide = [f for f in wide if f in collectable]
-                report["selection_not_collected_by_repo_config"] = dropped
-            narrow = sorted(narrow, key=lambda f: (dist.get(f, 99), f))
-            wide = sorted(wide, key=lambda f: (dist.get(f, 99), f))
+                # never silently: each test file left out, and why
+                blind = set(getattr(graph, "blind", []))
+                uncollected = [dict(file=f, **_why_uncollected(f, got.get("failed") or {})) for f in dropped if f not in blind]
+                report["selection_not_collected"] = uncollected
+                report["selection_not_collected_by_repo_config"] = [x["file"] for x in uncollected if x["kind"] == "config"]
+                if uncollected:
+                    nerr = sum(1 for x in uncollected if x["kind"] == "error")
+                    pg.note("%s that import%s the changed code not collected (%d failed to collect: lines they may reach are not judged)"
+                            % (n_(len(uncollected), "test file"), "s" if len(uncollected) == 1 else "", nerr))
+            # test files named after a changed module first (test_totals.py for totals.py), then by import distance
+            named = _name_matcher(changes)
+            narrow = sorted(narrow, key=lambda f: (not named(f), dist.get(f, 99), f))
+            wide = sorted(wide, key=lambda f: (not named(f), dist.get(f, 99), f))
         ext = read_external(coverage_data, ws, list(changes)) if coverage_data else None
         report["selection"] = {"narrow_test_files": None if narrow is None else len(narrow),
                                "wide_test_files": None if wide is None else len(wide),
@@ -312,7 +325,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             minfo = {"complete": True, "from_existing_coverage": True}
         else:
             pg.phase("coverage map", "all tests" if narrow is None else "%d test files" % len(narrow))
-            # D-076: warm-up maps every test file that reaches the code, directly or through other modules
+            # warm-up maps every test file that reaches the code, directly or through other modules
             cmap, minfo = map_files(ws, wide if warm else narrow, list(changes), deadline, cache, pg)
         tm["coverage_map_s"] = round(time.perf_counter() - t_mark, 2)
         report["map"] = {**minfo, "tests": len(cmap.clean),
@@ -322,7 +335,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             return finish(3, _setup_unfinished(report, "the coverage map", "%d of %d test files mapped"
                                                % (minfo["files_mapped"], minfo["test_files"])))
         stray = sorted(n for n in cmap.clean if not os.path.exists(ws.path(n.split("::", 1)[0])))
-        if cmap.clean and len(stray) == len(cmap.clean):     # D-074 item 2: the safety net
+        if cmap.clean and len(stray) == len(cmap.clean):     # safety net: no mapped test id names a file in the copy
             return finish(2, _ids_mismatch(stray))
         if ext is None and (narrow is None or narrow) and not cmap.clean:
             return finish(2, "dyetb could not run: the test suite did not run in the working copy.\n" + cmap.run.stderr_tail[-2000:])
@@ -330,13 +343,13 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             return finish(2, "dyetb could not run: the tests import these files from outside the working copy "
                              "(an installed copy?), so breaks would not be seen: %s" % ", ".join(cmap.outside_copy))
 
-        # D-075 item 1 (option A): tests of the files whose import at collection runs a changed line
+        # tests of the files whose import at collection runs a changed line
         # that a test runs judge it too
         cmap.graph, cmap.credit = graph, {}
         _credit_importers(cmap.lines, models, graph, cmap.clean, cmap.credit)
         report["judges_from_imports"] = sum(len(ts) for per in cmap.credit.values() for ts in per.values())
 
-        # ---- screening: only the tests that reach changed lines (D-042 item 5) ---------------
+        # ---- screening: only the tests that reach changed lines ---------------
         t_mark = time.perf_counter()
         pg.phase("screening for flaky tests")
         stmt = _stmt_lines(models, changes)
@@ -381,7 +394,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         tm["screening_s"] = round(time.perf_counter() - t_mark, 2)
         if not ok:
             return finish(3, _setup_unfinished(report, "flaky-test screening", "%d tests to screen" % len(screen)))
-        if warm:     # D-076: the cache is filled; nothing is broken, so nothing is judged
+        if warm:     # the cache is filled; nothing is broken, so nothing is judged
             report["warm"] = {"test_files_mapped": minfo.get("files_mapped", minfo.get("test_files")),
                               "tests_mapped": len(cmap.clean), "tests_screened": len(screen),
                               "set_aside": len(set_aside), "cross_commit": cache.xc.stats() if cache.xc.on else None}
@@ -390,7 +403,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                           % (len(cmap.clean), report["warm"]["test_files_mapped"], len(screen), len(set_aside),
                              time.perf_counter() - t_start, cache.dir))
 
-        # Fork server (D-037): later runs start from a process that has already imported
+        # Fork server: later runs start from a process that has already imported
         # pytest and the third-party modules (never the project's own code).
         t_mark = time.perf_counter()
         report["fork_server"] = (ws.start_server(cmap.run.modules) if use_fork else {"used": False, "why": "--no-fork"})
@@ -419,7 +432,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 fr["executable"] += 1
                 why = m.arid_reason(node)
                 if why:  # not worth a test whether or not a test runs it (TSE §2: eligible = covered and not arid)
-                    filtered[why] = filtered.get(why, 0) + 1        # counted per changed line (D-050)
+                    filtered[why] = filtered.get(why, 0) + 1        # counted per changed line
                     fr.setdefault("filtered", {})[ln] = why
                     continue
                 passing = judges_for(cmap.tests_for(rel, sl))
@@ -434,7 +447,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                         fr.setdefault(key, []).append(sl)
                     continue
                 b, why = m.break_for_line(ln, covered)
-                if b is None:     # D-050: such a line is filtered or has nothing to break, not "reached"
+                if b is None:     # such a line is filtered or has nothing to break, not "reached"
                     if why.startswith("filtered:"):
                         r = why.split(":", 1)[1]
                         filtered[r] = filtered.get(r, 0) + 1
@@ -456,7 +469,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         breaks, not_tried = [], 0
         pg.phase("breaking", "%d breaks" % len(todo))
 
-        line_aside = {}      # (file, statement line) -> tests set aside while judging a break there (D-075)
+        line_aside = {}      # (file, statement line) -> tests set aside while judging a break there
 
         def run_break(b, tests, prior=()):
             r = engine.run_break(ws, b.file, models[b.file].apply(b), tests, set_aside,
@@ -489,7 +502,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                          cache, pg, run_break, judges_for, rejudge)
         tm["breaking_s"] = round(time.perf_counter() - t_mark, 2)
 
-        # ---- widening (D-042 item 1): no negative verdict from the narrow set alone ------------
+        # ---- widening: no negative verdict from the narrow set alone ------------
         t_mark = time.perf_counter()
         (_widen_ordered if ordered_widen else _widen)(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_of, files_report, set_aside,
                aside_cov, deadline, cache, pg, run_break, judges_for, rejudge, ext)
@@ -498,11 +511,12 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         _survivor_guard(report, ws, models, changes, cmap, breaks, files_report, set_aside, aside_cov, deadline,
                         cache, pg, judges_for, rejudge)
         report["cross_commit"] = cache.xc.stats() if cache.xc.on else None
+        _not_judged_uncollected(report, graph if not full else None, changes, breaks, files_report)
         for x in breaks:
             if x["status"] == "only set-aside tests":
                 files_report[x["file"]]["reached"].remove(x["line"]) if x["line"] in files_report[x["file"]]["reached"] else None
                 files_report[x["file"]].setdefault("only_set_aside_tests", []).append(x["line"])
-        # D-075 item 2: not judged, a test that runs the line was set aside while judging its break
+        # not judged: a test that runs the line was set aside while judging its break
         report["not_judged_unreliable"] = []
         for x in breaks:
             if x["status"] == UNRELIABLE:
@@ -512,7 +526,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 fr.setdefault("not_judged_unreliable", []).append(x["line"])
                 report["not_judged_unreliable"].append({k: x.get(k) for k in ("id", "file", "line", "func", "description",
                                                                              "unreliable_tests", "aside_cap")})
-        # D-074 item 4: breaks the budget cut short are not tried, never verdicts
+        # breaks the budget cut short are not tried, never verdicts
         for x in breaks:
             if x["status"] == NOT_TRIED:
                 files_report[x["file"]].setdefault("not_tried_budget", []).append(x["line"])
@@ -522,9 +536,9 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 fr["not_tried_budget"] = sorted(set(fr["not_tried_budget"]))
         not_tried = sum(len(fr.get("not_tried_budget", [])) for fr in files_report.values())
         report["breaks"] = breaks
-        # D-039: unstable breaks are findings too, labelled, in the same order as the others
+        # unstable breaks are findings too, labelled, in the same order as the others
         survivors = [x for x in breaks if x["status"] in ("survived", "unstable")]
-        _merge_nested(survivors, models)      # D-050 item 2
+        _merge_nested(survivors, models)      # one finding when an outer and inner break have the same effect
         survivors = [x for x in survivors if not x.get("same_effect_as")]
         _categorize(files_report, models, changes)
         marked = marks.not_useful_ids(root)
@@ -546,16 +560,19 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                             "breaks_tried": len(breaks), "breaks_not_tried": not_tried}
         report["cache"].update({"hits": cache.hits, "misses": cache.misses,
                                 "warm": cache.misses == 0 and cache.hits > 0})
-        # D-074 item 4 (defect 6): a check the budget cut short is not a pass
+        # a check the budget cut short is not a pass
         incomplete = bool(not_tried) or not (report.get("widening") or {}).get("complete", True) \
             or not (report.get("survivor_guard") or {}).get("complete", True)
         report["budget_ran_out"] = incomplete
-        code = 1 if shown else (BUDGET if incomplete else (NOTHING_JUDGED if report["not_judged_unreliable"] else 0))
-        if not any(x["status"] in JUDGED for x in breaks):     # D-074 item 1: a check that judged nothing is never reported as a pass
+        blocked = report["not_judged_unreliable"] or (report.get("not_judged_uncollected") or {}).get("lines")
+        code = 1 if shown else (BUDGET if incomplete else (NOTHING_JUDGED if blocked else 0))
+        if not any(x["status"] in JUDGED for x in breaks):     # a check that judged nothing is never reported as a pass
             code = BUDGET if incomplete else NOTHING_JUDGED
             report["nothing_judged"] = ("the budget ran out before the first break" if incomplete
                                         else "every break tried had a test set aside as unreliable"
                                         if report["not_judged_unreliable"]
+                                        else "test files that import the changed code failed to collect"
+                                        if (report.get("not_judged_uncollected") or {}).get("lines")
                                         else "no changed line has a test that can judge a break")
         tm["total_s"] = round(time.perf_counter() - t_start, 2)
         report["exit"] = code
@@ -565,7 +582,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             print(note, file=out)
         _write_json(json_path, report)
         return code
-    except Exception as e:     # D-074 item 5: an internal error keeps the logs and says where
+    except Exception as e:     # an internal error keeps the logs and says where
         note_crash(ws, e)
         raise
     finally:
@@ -573,13 +590,13 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
 
 
 def _prior(x):
-    """Tests of an earlier judging of break x that a re-judging must remember (D-075 item 2)."""
+    """Tests of an earlier judging of break x that a re-judging must remember."""
     return [k for k in x.get("caught_by", []) if not k.startswith("<")] + list(x.get("aside_here") or [])
 
 
 def _unreliable_merge(x, r):
     """A survivor judged again with more tests (widening): a judge set aside while doing so makes it
-    not judged (D-075 item 2); one not judged stays so unless the new tests catch it."""
+    not judged; one not judged stays so unless the new tests catch it."""
     if x["status"] == "unstable":
         return x
     if r["status"] == UNRELIABLE or x["status"] == UNRELIABLE:
@@ -643,7 +660,7 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
     mapped_files = len(narrow) + winfo["files_mapped"]
     for t, r in wmap.clean.items():
         cmap.clean.setdefault(t, r)
-    wcredit = {}      # D-075 item 1
+    wcredit = {}      # judges credited from the import graph
     _credit_importers(wmap.lines, models, getattr(cmap, "graph", None), wmap.clean, wcredit, also=cmap.lines)
     # new judges: wider tests that run a line with a negative verdict
     targets = {(x["file"], models[x["file"]].stmt_start(x["line"])) for x in surv_before}
@@ -716,7 +733,7 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
                     fr.setdefault("not_tried_budget", []).append(ln)
                     continue
                 b, why = m.break_for_line(ln, covered)
-                if b is None:     # D-050: filtered or nothing to break, not "reached"
+                if b is None:     # filtered or nothing to break, not "reached"
                     if why.startswith("filtered:"):
                         r_ = why.split(":", 1)[1]
                         fr.setdefault("filtered", {})[ln] = r_
@@ -762,7 +779,7 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
 
 def _survivor_guard(report, ws, models, changes, cmap, breaks, files_report, set_aside, aside_cov, deadline,
                     cache, pg, judges_for, rejudge):
-    """D-050 item 8: before a "no test noticed" is reported, the tests behind it whose screening
+    """Before a "no test noticed" is reported, the tests behind it whose screening
     came from the cross-commit cache are screened again on this commit (three runs, as always).
     A test that fails a run is set aside; a test that does not run the line in every run no
     longer counts as running it. The verdict is then taken again from the tests that are left."""
@@ -809,7 +826,7 @@ def _survivor_guard(report, ws, models, changes, cmap, breaks, files_report, set
 
 def _lazy_screen(report, ws, models, changes, cmap, breaks, tests_of, set_aside, aside_cov, deadline, cache, pg,
                  run_break, judges_for, rejudge):
-    """Experimental (D-046), off by default. Screen a test only when a verdict rests on it: a test that
+    """Experimental, off by default. Screen a test only when a verdict rests on it: a test that
     caught a break, and every test that let a break survive. Same runs and rules as up-front screening
     (screen_tests). A break whose judges change is judged again, until every verdict rests on screened
     tests only."""
@@ -864,7 +881,7 @@ def _shared_dirs(a, b):
 
 
 def _closeness(test_file, changed, dist):
-    """Sort key for the wider set (D-046): import distance, then shared folders with a changed file,
+    """Sort key for the wider set: import distance, then shared folders with a changed file,
     then a file name that names the changed module, then the path."""
     tp = test_file.split("/")
     shared = max((_shared_dirs(tp[:-1], c.split("/")[:-1])
@@ -875,7 +892,7 @@ def _closeness(test_file, changed, dist):
 
 def _widen_ordered(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_of, files_report, set_aside,
                    aside_cov, deadline, cache, pg, run_break, judges_for, rejudge, ext):
-    """Experimental (D-046), off by default. Same verdicts as _widen, but the wider test files are
+    """Experimental, off by default. Same verdicts as _widen, but the wider test files are
     mapped closest first, in batches of 1, 2, 4, ... files, and the check stops as soon as every
     negative verdict is settled: a survivor once a wider test catches it, a line once a wider test
     reaches it and every break of it is caught. A verdict still open goes on to the next batch, so a
@@ -919,7 +936,7 @@ def _widen_ordered(report, ws, models, changes, cmap, narrow, wide, dist, breaks
         mapped += len(batch)
         for t, r in bmap.clean.items():
             cmap.clean.setdefault(t, r)
-        bcredit = {}      # D-075 item 1
+        bcredit = {}      # judges credited from the import graph
         _credit_importers(bmap.lines, models, getattr(cmap, "graph", None), bmap.clean, bcredit, also=cmap.lines)
         for rel, v in bmap.import_only.items():
             wimport.setdefault(rel, set()).update(v)
@@ -993,7 +1010,7 @@ def _widen_ordered(report, ws, models, changes, cmap, narrow, wide, dist, breaks
                     fr.setdefault("not_tried_budget", []).append(ln)
                     continue
                 b, why = m.break_for_line(ln, covered)
-                if b is None:     # D-050: filtered or nothing to break, not "reached"
+                if b is None:     # filtered or nothing to break, not "reached"
                     if why.startswith("filtered:"):
                         r_ = why.split(":", 1)[1]
                         fr.setdefault("filtered", {})[ln] = r_
@@ -1041,7 +1058,7 @@ def _widen_ordered(report, ws, models, changes, cmap, narrow, wide, dist, breaks
 
 
 def _unreached_budget(files_report):
-    """D-074 item 6: when the budget ended the wider check, a line no test was found for is not
+    """When the budget ended the wider check, a line no test was found for is not
     "run by no test": the tests not yet checked might run it. It gets its own list."""
     for fr in files_report.values():
         if fr.get("unreached"):
@@ -1050,15 +1067,15 @@ def _unreached_budget(files_report):
 
 
 def n_(n, one, many=None):
-    """'1 line', '2 lines' (D-050: no '1 lines')."""
+    """'1 line', '2 lines' (never '1 lines')."""
     return "%d %s" % (n, one if n == 1 else (many or one + "s"))
 
 
 def _credit_importers(lines, models, graph, clean, credit, also=None):
-    """D-075 item 1 (option A). Where a test runs a line outside every function (in `lines`, or in
+    """Where a test runs a line outside every function (in `lines`, or in
     `also`, the map already used for judging), every test in `clean` from a file whose import at
     collection runs that line (graph.top_importers) judges it too. Lines no test runs stay
-    import-only and are not broken (D-050). Fills `credit` with what was added."""
+    import-only and are not broken. Fills `credit` with what was added."""
     if graph is None:
         return
     for rel, m in models.items():
@@ -1087,9 +1104,9 @@ def _inside_function(m, node):
 
 
 def _static_plan(models, changes):
-    """D-050 item 7. None if some changed line could be broken. Otherwise, per file, why no line
+    """None if some changed line could be broken. Otherwise, per file, why no line
     can be: filtered by a rule, nothing an operator applies to, or outside every function (it runs
-    when the module is imported; dyetb breaks no such line, D-037). Decided without running anything."""
+    when the module is imported; dyetb breaks no such line). Decided without running anything."""
     plan = {}
     for rel, lines in changes.items():
         m = models[rel]
@@ -1120,14 +1137,86 @@ def _static_plan(models, changes):
     return plan
 
 
+def _name_matcher(changes):
+    """A test predicate: is the test file named after one of the changed modules? `orders/totals.py`
+    matches test_totals.py, test_totals_api.py, totals_test.py; a package's __init__.py its folder name."""
+    stems = set()
+    for rel in changes:
+        b = os.path.basename(rel)[:-3]
+        stems.add(os.path.basename(os.path.dirname(rel)) if b == "__init__" else b)
+    stems.discard("")
+    rx = re.compile(r"(^|_)(%s)(_|$)" % "|".join(re.escape(x) for x in sorted(stems))) if stems else None
+
+    def named(f):
+        if rx is None:
+            return False
+        n = os.path.basename(f)[:-3] if f.endswith(".py") else os.path.basename(f)
+        n = n[5:] if n.startswith("test_") else (n[:-5] if n.endswith("_test") else n)
+        return bool(rx.search(n))
+    return named
+
+
+UNCOLLECTED = "not judged: a test file that imports this code failed to collect"
+CONFIG_EXCLUDED = ("not collected by the repo's pytest configuration (testpaths, python_files, norecursedirs "
+                   "or collect_ignore)")
+
+
+def _why_uncollected(f, failed):
+    """Why test file `f` was not collected: the collection error pytest gave for it (or for a folder
+    or conftest.py over it), else the repo's pytest configuration left it out."""
+    parts = f.split("/")
+    for i in range(len(parts), -1, -1):
+        k = "/".join(parts[:i]) or "."
+        if k in failed:
+            return {"kind": "error", "reason": failed[k]}
+    return {"kind": "config", "reason": CONFIG_EXCLUDED}
+
+
+def _not_judged_uncollected(report, graph, changes, breaks, files_report):
+    """A test file that imports changed code but failed to collect (a collection error) might notice a
+    break there. So no line of a changed file such a test file imports is reported as "no test
+    noticed" or "no test runs": its breaks that survived are not judged, and its lines no test ran
+    are listed apart. A test file the repo's own pytest configuration leaves out on purpose is
+    listed with its reason but does not block judging (the repo does not run it either)."""
+    left = {x["file"]: x for x in report.get("selection_not_collected") or [] if x["kind"] == "error"}
+    out = {"files": {}, "lines": 0}
+    if graph is None or not left:
+        return
+    for rel in changes:
+        hits = sorted(graph.importers_of(rel) & set(left))
+        if hits:
+            out["files"][rel] = hits
+    for x in breaks:
+        if x["file"] in out["files"] and x["status"] in ("survived", "unstable"):
+            x["status_before_uncollected"] = x["status"]
+            x["status"] = UNCOLLECTED
+    for rel, fr in files_report.items():
+        if rel not in out["files"]:
+            continue
+        nj = set(fr.get("not_judged_uncollected", []))
+        for key in ("unreached", "import_only", "only_set_aside_tests", "unreached_budget"):
+            nj |= set(fr.get(key, []))
+            fr[key] = []
+        for x in breaks:
+            if x["file"] == rel and x["status"] == UNCOLLECTED:
+                nj.add(x["line"])
+                if x["line"] in fr["reached"]:
+                    fr["reached"].remove(x["line"])
+        fr["not_judged_uncollected"] = sorted(nj)
+        out["lines"] += len(nj)
+    out["test_files"] = [left[f] for f in sorted({t for ts in out["files"].values() for t in ts})]
+    report["not_judged_uncollected"] = out
+
+
 def _categorize(files, models, changes):
-    """Per changed line with code, one category, so the header's counts add up (D-050)."""
+    """Per changed line with code, one category, so the header's counts add up."""
     for rel, fr in files.items():
         m = models.get(rel)
         c = {"reached": 0, "filtered": 0, "nothing_to_break": 0, "unreached": 0, "import_only": 0,
              "only_set_aside_tests": 0, "only_failing_tests": 0, "unreached_budget": 0, "not_tried_budget": 0,
-             "not_judged_unreliable": 0}
+             "not_judged_unreliable": 0, "not_judged_uncollected": 0}
         unreliable = set(fr.get("not_judged_unreliable", []))
+        uncollected = set(fr.get("not_judged_uncollected", []))
         untried = set(fr.get("not_tried_budget", []))
         filt = {int(k) for k in fr.get("filtered", {})}
         nothing = set(fr.get("nothing_to_break", []))
@@ -1141,6 +1230,8 @@ def _categorize(files, models, changes):
                 c["filtered"] += 1
             elif ln in nothing:
                 c["nothing_to_break"] += 1
+            elif sl in uncollected:
+                c["not_judged_uncollected"] += 1
             elif sl in fr.get("only_set_aside_tests", []):
                 c["only_set_aside_tests"] += 1
             elif sl in fr.get("import_only", []):
@@ -1166,7 +1257,7 @@ _PURE_BAN = (ast.Call, ast.Await, ast.Yield, ast.YieldFrom, ast.NamedExpr)
 
 
 def _merge_nested(survivors, models):
-    """D-050 item 2. When removing a loop or `if` and removing the one statement inside it both
+    """When removing a loop or `if` and removing the one statement inside it both
     survive, they have the same effect (the header has no call, so evaluating it changes nothing):
     one finding is reported, the outer one, and the inner one points to it."""
     by_line = {(x["file"], x["line"]): x for x in survivors if x["operator"] == "SBR"}
@@ -1243,7 +1334,7 @@ def _ranges(lines):
 
 
 def _why_nothing(cnt, b):
-    """One plain sentence on why no break was tried (D-074 item 1)."""
+    """One plain sentence on why no break was tried."""
     if b.get("breaks_not_tried"):
         return "The budget ran out before the first break. Give more time with --budget."
     parts = []
@@ -1275,7 +1366,7 @@ def _print_report(r, out):
     lines_word = lambda ls: "line" if len(ls) == 1 else "lines"
     p("dyetb check: %s (%d with code) in %s (base: %s)" % (n_(changed, "changed line"), execu, n_(len(files), "file"), r["base_how"]))
     if r.get("pytest_configurations"):
-        p("  Subprojects with their own pytest configuration: %s (each one's tests run with its own settings)"
+        p("  Subprojects, each run in a pytest process of its own with its own settings: %s"
           % ", ".join(r["pytest_configurations"]))
     p("  %s run by tests; %s run by no test" % (n_(cnt.get("reached", 0) + cnt.get("nothing_to_break", 0)
                                                  + cnt.get("not_tried_budget", 0) + cnt.get("not_judged_unreliable", 0),
@@ -1284,6 +1375,19 @@ def _print_report(r, out):
     if cnt.get("not_tried_budget"):
         p("  %s run by tests but not tried: the budget ran out first (listed below)"
           % n_(cnt["not_tried_budget"], "line is", "lines are"))
+    nu = r.get("selection_not_collected") or []
+    if nu:
+        kinds = {}
+        for x in nu:
+            kinds[x["kind"]] = kinds.get(x["kind"], 0) + 1
+        p("  %s that import%s the changed code %s not collected (%s; listed below)"
+          % (n_(len(nu), "test file"), "s" if len(nu) == 1 else "", "was" if len(nu) == 1 else "were",
+             "; ".join(w for w in ("%d with a collection error" % kinds["error"] if kinds.get("error") else "",
+                                   "%d left out by the repo's pytest configuration" % kinds["config"] if kinds.get("config") else "")
+                       if w)))
+    if cnt.get("not_judged_uncollected"):
+        p("  %s not judged: a test file that imports %s failed to collect (listed below)"
+          % (n_(cnt["not_judged_uncollected"], "line is", "lines are"), "it" if cnt["not_judged_uncollected"] == 1 else "them"))
     if cnt.get("not_judged_unreliable"):
         p("  %s run by tests but not judged: a test that runs %s is unreliable (listed below)"
           % (n_(cnt["not_judged_unreliable"], "line is", "lines are"), "it" if cnt["not_judged_unreliable"] == 1 else "them"))
@@ -1352,7 +1456,7 @@ def _print_report(r, out):
             if x.get("checked_against"):
                 p("      Not certain: %s." % x["checked_against"])
             p("      id %s   (if this is not worth a test: dyetb mark %s not-useful)" % (x["id"], x["id"]))
-        if r["cap"]["over_cap_not_shown"]:      # D-074 item 7: say how many the cap hid
+        if r["cap"]["over_cap_not_shown"]:      # say how many the cap hid
             p("  ... and %s not shown: the display shows at most %d (%s); every finding is in the JSON report (--json)."
               % (n_(len(r["cap"]["over_cap_not_shown"]), "more finding"), r["cap"]["value"], r["cap"]["rule"]))
         if r.get("marked_hidden"):
@@ -1367,8 +1471,35 @@ def _print_report(r, out):
     elif r.get("not_judged_unreliable"):
         p("No break was shown to go unnoticed, but %s not judged because a test that runs the line is unreliable"
           " (listed below). This is not a pass (exit %d).\n" % (n_(len(r["not_judged_unreliable"]), "break was", "breaks were"), r["exit"]))
+    elif cnt.get("not_judged_uncollected"):
+        p("No break was shown to go unnoticed, but %s not judged because a test file that imports the code failed"
+          " to collect (listed below). This is not a pass (exit %d).\n" % (n_(cnt["not_judged_uncollected"], "line was", "lines were"), r["exit"]))
     else:
         p("Every break tried was noticed by at least one test.\n")
+    nju = r.get("not_judged_uncollected") or {}
+    if nu:
+        p("Test files that import the changed code but were not collected (dyetb could not run them):")
+        for x in nu:
+            p("  %s" % x["file"])
+            p("      %s" % x["reason"])
+        if any(x["kind"] == "error" for x in nu):
+            p("  Each subproject is collected in a pytest process of its own; run pytest in the subproject to see")
+            p("  a collection error in full.")
+        p("")
+    if any(x["kind"] == "config" for x in nu):
+        p("Files the repo's pytest configuration leaves out are listed only; the repo does not run them either,")
+        p("so they do not stop dyetb from judging the lines they import.")
+        p("")
+    if nju.get("lines"):
+        p("Not judged: a test file that imports this code failed to collect, so it might notice a break here")
+        p("(these lines are not reported as \"no test noticed\" or \"no test runs\"):")
+        for rel in sorted(nju["files"]):
+            ls = r["files"].get(rel, {}).get("not_judged_uncollected", [])
+            if ls:
+                p("  %s: %s %s" % (rel, lines_word(ls), _ranges(ls)))
+                p("      not collected: %s" % ", ".join(nju["files"][rel][:3]) + (" and %d more" % (len(nju["files"][rel]) - 3)
+                                                                                if len(nju["files"][rel]) > 3 else ""))
+        p("")
     if r.get("not_judged_unreliable"):
         p("Not judged: a test that runs this line is unreliable (it caught the break, then failed on unchanged code,")
         p("so it was set aside; no other test caught the break. This is not \"no test noticed\"):")

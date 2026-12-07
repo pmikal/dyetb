@@ -1,4 +1,4 @@
-"""dyetb GitHub Action: write the report as one pull request comment, and to the job summary (D-076).
+"""dyetb GitHub Action: write the report as one pull request comment, and to the job summary.
 
 One comment per project path, found again by a hidden marker and updated in place on every run.
 Standard library only. Reads $DYETB_OUT/{status.json,report.json,report.txt,progress.log,feedback.json}.
@@ -27,6 +27,9 @@ NOTHING = {
         "code right after catching a break), so none could be judged.",
     "the budget ran out before the first break":
         "the time budget ran out before the first break could be judged.",
+    "test files that import the changed code failed to collect":
+        "test files that import the changed code failed to collect, so the lines they may reach were not judged "
+        "(listed below).",
 }
 
 
@@ -90,6 +93,10 @@ def render():
             L.append("**No findings, but %d break%s could not be judged** because a test that runs the line is unreliable "
                      "(it failed on unchanged code right after catching a break). This is not a pass."
                      % (len(unrel), "" if len(unrel) == 1 else "s"))
+        elif (rep.get("not_judged_uncollected") or {}).get("lines"):
+            L.append("**No findings, but %d changed line%s could not be judged** because a test file that imports the code "
+                     "failed to collect (listed below). This is not a pass."
+                     % (rep["not_judged_uncollected"]["lines"], "" if rep["not_judged_uncollected"]["lines"] == 1 else "s"))
     if rep.get("filtered_lines_by_rule") and kind == "nothing_judged" and rep.get("nothing_judged") == "no changed line can be broken":
         L.append("")
         L.append("Changed lines skipped, by reason: " + ", ".join("%s %d" % (k, v) for k, v in sorted(rep["filtered_lines_by_rule"].items())))
@@ -116,6 +123,16 @@ def render():
             ts = ", ".join("`%s`" % t for t in (x.get("unreliable_tests") or [])[:3])
             L.append("- %s %s — %s%s" % (where(x["file"], x["line"]), esc(x.get("description", "")), ts,
                                         " (stopped after the set-aside cap)" if x.get("aside_cap") else ""))
+
+    nc = rep.get("selection_not_collected") or []
+    if nc:
+        nju = rep.get("not_judged_uncollected") or {}
+        L += ["", "**Test files that import the changed code but were not collected** (%d)%s" % (
+            len(nc), "; lines they may reach are not judged (%d)" % nju["lines"] if nju.get("lines") else "")]
+        for x in nc[:30]:
+            L.append("- `%s` — %s" % (x["file"], esc(x.get("reason", ""))))
+        if len(nc) > 30:
+            L.append("- and %d more (all in the JSON report)" % (len(nc) - 30))
 
     extra = []
     hidden = rep.get("marked_hidden") or []

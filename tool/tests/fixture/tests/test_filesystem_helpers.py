@@ -1,4 +1,4 @@
-"""Edge: 'system' appears only inside 'filesystem'. Not a label under the whole-word reading (D-029)."""
+"""Edge: 'system' appears only inside 'filesystem'. Not a label under the whole-word rule."""
 from fixture_app import files
 
 

@@ -1,5 +1,5 @@
 {
- "about": "Expected dyetb keep verdicts on the fixture (SPEC v4 Step 2). The candidates live outside tests/ so the suite never collects them.",
+ "about": "Expected dyetb keep verdicts on the fixture. The candidates live outside tests/ so the suite never collects them.",
  "candidates/test_cand_keep.py": {
   "verdict": "kept",
   "reason_starts": "catches"

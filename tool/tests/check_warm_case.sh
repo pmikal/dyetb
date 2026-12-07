@@ -1,5 +1,5 @@
 #!/bin/sh
-# D-076: `dyetb warm` on main, then a new commit that changes one line of core.py, checked with that cache
+# `dyetb warm` on main, then a new commit that changes one line of core.py, checked with that cache
 # and with no cache. Verdicts must be the same, and the warm cache must supply screening.
 # Runs inside the dyetb-tool image: check_warm_case.sh OUT (the fixture mounted at /fixture).
 set -u

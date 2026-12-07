@@ -1,5 +1,5 @@
 #!/bin/sh
-# D-075 item 2 (defect 21): order-dependent tests are never behind a "no test noticed"; the set-aside cap.
+# Order-dependent tests are never behind a "no test noticed"; the set-aside cap.
 # Runs inside dyetb-tool:1 with the tool on PYTHONPATH. Usage: check_order_case.sh OUTDIR
 O="$1"; mkdir -p "$O"
 cp -r /h/order_case /tmp/oc && cd /tmp/oc

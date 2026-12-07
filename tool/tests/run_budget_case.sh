@@ -1,5 +1,5 @@
 #!/bin/sh
-# D-074 item 4 (defects 8, 10, 17): wall time of check and keep against their budgets on the budget
+# Wall time of check and keep against their budgets on the budget
 # case. Runs inside dyetb-tool:1. Usage: run_budget_case.sh OUTDIR [BUDGET]
 O="$1"; B="${2:-10s}"; mkdir -p "$O"
 sh /h/budget_case/make_repo.sh /tmp/bc >/dev/null; cd /tmp/bc

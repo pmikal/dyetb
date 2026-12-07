@@ -1,4 +1,4 @@
-"""Seeded cases for the progress-bar rule (D-050 item 5). Expected results: ../expected.json."""
+"""Seeded cases for the progress-bar rule. Expected results: ../expected.json."""
 from tqdm import tqdm
 
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the budget case as a git repo in $1 (D-074 item 4; defects 8, 10, 17). Base commit: calc.py
+# Builds the budget case as a git repo in $1. Base commit: calc.py
 # with scale() returning x * k; the change adds a guard and a local variable. test_order.py's tests depend on
 # test order (each fails alone); test_slow.py makes a whole-suite run take about 20 s. The new test
 # for `dyetb keep` is written as tests/test_new_clamp.py after the commits.

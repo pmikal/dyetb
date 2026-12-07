@@ -1,4 +1,4 @@
-"""Compare dyetb check on progress_case with expected.json (D-050 item 5). Usage: REPORT EXPECTED"""
+"""Compare dyetb check on progress_case with expected.json. Usage: REPORT EXPECTED"""
 import json
 import sys
 

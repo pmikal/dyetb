@@ -1,4 +1,4 @@
-"""dyetb GitHub Action, optional feedback (D-076 item 3). Off unless the action's `feedback` input is "true".
+"""dyetb GitHub Action, optional feedback. Off unless the action's `feedback` input is "true".
 
   post     after a check: each finding not yet on the pull request gets a review comment on its line,
            marked with its id, inviting a 👍 (useful) or 👎 (not useful) reaction. Writes
@@ -9,7 +9,7 @@
            $DYETB_OUT/marks-from-reactions.jsonl (in the artifact) for the team to commit if it wants
            them on other pull requests.
 
-Rules (logged in D-076): only reactions from accounts that are not bots count, and the record keeps
+Rules: only reactions from accounts that are not bots count, and the record keeps
 the counts, never account names; 👍 counts +1 and 👎 -1;
 a positive total is "useful", a negative one "not-useful", zero is no mark. A mark is written only when
 it differs from the finding's current mark, so repeated runs add nothing. Finding ids include the line

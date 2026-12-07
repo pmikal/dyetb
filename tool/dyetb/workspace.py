@@ -3,7 +3,7 @@
 dyetb never edits the user's files. Breaks are written into a copy, one at a time, and
 the file is restored after each run.
 
-Stale bytecode (D-035, Phase 0 gate check): a same-length edit once gave a false
+Stale bytecode: a same-length edit once gave a false
 "survived" because Python loaded an old .pyc. Every run here therefore:
   - removes every __pycache__ folder from the copy before the first run,
   - sets PYTHONDONTWRITEBYTECODE=1 (no new .pyc files are written),
@@ -13,6 +13,7 @@ Stale bytecode (D-035, Phase 0 gate check): a same-length edit once gave a false
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,7 @@ class RunResult:
     stderr_tail: str = ""
     collected: list = field(default_factory=list)
     shared: dict = field(default_factory=dict)     # shared coverage context -> test ids (plugin.SHARED)
+    collect_failed: dict = field(default_factory=dict)  # test file or folder pytest could not collect -> reason
 
 
 @dataclass
@@ -54,7 +56,7 @@ class Workspace:
     import_roots: list = field(default_factory=list)
     extra_args: list = field(default_factory=list)
     server: object = None
-    keep_logs: bool = False      # D-074 item 5: on a failure the logs stay (the repo copy is removed)
+    keep_logs: bool = False      # on a failure the logs stay (the repo copy is removed)
     _originals: dict = field(default_factory=dict)
 
     def __post_init__(self):
@@ -102,7 +104,7 @@ class Workspace:
         env.update(extra or {})
         return env
 
-    # ---- pytest configurations (D-074 item 2) -------------------------------------------------
+    # ---- pytest configurations (a monorepo's subprojects) --------------------------------------
     def config_of(self, rel):
         """The pytest configuration that governs `rel` (a test file or folder, relative to the copy)
         when pytest is given that path: (rootdir, inifile), both relative to the copy ("" = the copy
@@ -120,13 +122,17 @@ class Workspace:
             self._groups = config_groups(self.root, self.config_of)
         return self._groups
 
+    def group_of(self, rel):
+        """The subproject folder (config_groups) `rel` is in, or "" for the rest of the repo."""
+        return max((g for g in self.config_groups() if rel == g or rel.startswith(g + "/")), key=len, default="")
+
     def _group_key(self, rel):
-        return self.config_of(rel)
+        return (self.group_of(rel), self.config_of(rel))
 
     def run_pytest(self, nodeids=None, files=None, timeout=None, cov_data=None, cov_include=None,
                    extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None):
         """Run pytest in the copy. Tests governed by different pytest configurations (a monorepo's
-        subprojects, D-074 item 2) are run in separate pytest processes, one per configuration,
+        subprojects) are run in separate pytest processes, one per configuration,
         and the results merged, so every test runs with its own subproject's settings."""
         if nodeids is not None and files is None:
             files = sorted({n.split("::", 1)[0] for n in nodeids})
@@ -160,7 +166,7 @@ class Workspace:
             if r.timed_out or (stop_first and (r.crashed or any(t.get("outcome") in ("failed", "error")
                                                                   for t in r.tests.values()))):
                 break
-        if cov_data:
+        if cov_data and not any(r.timed_out for r in results):     # a run cut short is not used; do not spend time merging it
             _combine(cov_data, datas)
         out = RunResult(tests={}, missing=[], modules={}, collected=[])
         for r in results:
@@ -168,6 +174,7 @@ class Workspace:
             out.missing += r.missing
             out.modules.update(r.modules)
             out.collected += r.collected
+            out.collect_failed.update(r.collect_failed)
             for k, v in r.shared.items():
                 out.shared[k] = sorted(set(out.shared.get(k, [])) | set(v))
             out.wall += r.wall
@@ -226,32 +233,42 @@ class Workspace:
             except OSError:
                 pass
         else:
+            p = subprocess.Popen([sys.executable, "-m", "pytest", *pyargs], cwd=self.root, env=self.env(envx),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
             try:
-                p = subprocess.run([sys.executable, "-m", "pytest", *pyargs], cwd=self.root, env=self.env(envx),
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, text=True,
-                                   start_new_session=True)
-                rc, err, out = p.returncode, p.stderr, p.stdout
-            except subprocess.TimeoutExpired as e:
+                out, err = p.communicate(timeout=timeout)
+                rc = p.returncode
+            except subprocess.TimeoutExpired:
+                # stop the whole process group: a child that still holds the output pipes would
+                # otherwise keep dyetb waiting past its budget
                 timed_out, rc = True, -9
-                err = (e.stderr or b"").decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
-                out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    p.kill()
+                try:
+                    out, err = p.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    out, err = "", ""
         wall = time.perf_counter() - t0
-        tests, missing, modules, crashed, collected, shared = {}, [], {}, False, [], {}
+        tests, missing, modules, crashed, collected, shared, failed = {}, [], {}, False, [], {}, {}
         if os.path.exists(res):
             with open(res) as fh:
                 data = json.load(fh)
             tests, missing, modules = data["tests"], data["missing"], data.get("modules", {})
             collected = data.get("collected", [])
             shared = data.get("shared") or {}
+            failed = data.get("collect_failed") or {}
             os.unlink(res)
         else:
             crashed = not timed_out
         tail = ((out or "")[-1500:] + "\n" + (err or "")[-1500:]).strip()
         self._log(pyargs, envx, rc, wall, timed_out, crashed, out, err)
         return RunResult(tests=tests, missing=missing, modules=modules, wall=wall, timed_out=timed_out,
-                         crashed=crashed, returncode=rc, stderr_tail=tail, collected=collected, shared=shared)
+                         crashed=crashed, returncode=rc, stderr_tail=tail, collected=collected, shared=shared,
+                         collect_failed=failed)
 
-    # ---- fork server (D-037) ----------------------------------------------------------------
+    # ---- fork server (later runs skip the imports) ---------------------------------------------
     def start_server(self, modules):
         """Start the fork server and preload the modules the suite loaded from outside the copy.
         Returns a note for the report. If anything from the copy ends up loaded in the server,
@@ -289,7 +306,7 @@ class Workspace:
         return _Swap()
 
     def _log(self, pyargs, envx, rc, wall, timed_out, crashed, out, err):
-        """D-074 item 5: every run gets a line in logs/runs.log; a run that did not end normally
+        """Every run gets a line in logs/runs.log; a run that did not end normally
         (pytest exit other than 0, 1 or 5, a crash, or a timeout) also gets its whole output."""
         self._nrun += 1
         odd = crashed or timed_out or rc not in (0, 1, 5)
@@ -308,8 +325,8 @@ class Workspace:
             pass
 
     def close(self):
-        """Remove the work folder. With keep_logs (a failure, D-074 item 5) only the repo copy is
-        removed: logs, results and the Part A instrument's records stay, at self.tmp."""
+        """Remove the work folder. With keep_logs (a failure) only the repo copy is
+        removed: logs, results and the isolation instrument's records (dyetb audit) stay, at self.tmp."""
         if self.server is not None:
             try:
                 self.server.close()
@@ -324,7 +341,7 @@ class Workspace:
 
 
 def keep_note(ws, code, report=None):
-    """D-074 item 5: on any failure (exit 2 or more) the logs are kept; returns the line that says where."""
+    """On any failure (exit 2 or more) the logs are kept; returns the line that says where."""
     if ws is None or code < 2:
         return None
     ws.keep_logs = True
@@ -351,18 +368,42 @@ def note_crash(ws, exc):
 _CONFIG_NAMES = ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
 
 
+_PROJECT_NAMES = _CONFIG_NAMES + ("setup.py",)
+
+
 def config_groups(root, config_of=None):
-    """Folders below `root` whose own pytest configuration governs the tests under them (D-074 item 2)."""
+    """Folders below `root` that are a pytest root of their own: each subproject's tests are run in
+    a pytest process of their own, as when pytest is started inside that subproject.
+     - a folder whose own pytest configuration governs the tests under it;
+     - a folder with a project file (pyproject.toml, setup.py, setup.cfg, ...) but no pytest
+       configuration anywhere above or in it, holding tests. Older pytest (before 8.1) gives such a
+       folder no rootdir of its own, so collected from the root, two subprojects' tests/test_api.py
+       (no __init__.py) clash ("import file mismatch"), and `from conftest import ...` finds the
+       other subproject's conftest. The outermost such folder is the root."""
     config_of = config_of or (lambda rel: _pytest_setup(root, os.path.join(root, rel)))
-    found = set()
+    found, bare = set(), set()
     for dirpath, dirnames, files in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in IGNORE_DIRS and not d.startswith("."))
         rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
-        if rel == "." or not any(f in _CONFIG_NAMES for f in files):
+        if rel == "." or not any(f in _PROJECT_NAMES for f in files):
             continue
-        if config_of(rel)[0] == rel:
+        cfg = config_of(rel)
+        if cfg[0] == rel and any(f in _CONFIG_NAMES for f in files):
+            found.add(rel)
+        elif cfg[1] is None and _has_tests(dirpath):
+            bare.add(rel)
+    for rel in sorted(bare):
+        if not any(rel == g or rel.startswith(g + "/") for g in found | bare if g != rel):
             found.add(rel)
     return sorted(found)
+
+
+def _has_tests(path):
+    for dirpath, dirnames, files in os.walk(path):
+        dirnames[:] = [d for d in dirnames if d not in IGNORE_DIRS and not d.startswith(".")]
+        if any(f.endswith(".py") and (f.startswith("test_") or f.endswith("_test.py")) for f in files):
+            return True
+    return False
 
 
 def _pytest_setup(root, path):

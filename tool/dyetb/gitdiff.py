@@ -53,7 +53,7 @@ HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 def changed_lines(root, base):
     """{relpath: sorted added/modified line numbers} for non-test .py files, working tree vs base."""
     # --relative: paths from `root`, and only files under it, when root is a folder inside the git
-    # repo (a monorepo's subproject, D-074 item 2); without it git names files from the repo's top
+    # repo (a monorepo's subproject); without it git names files from the repo's top
     out = _git(root, "diff", "--relative", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=AMR", base, "--", "*.py")
     files, cur = {}, None
     for line in (out or "").splitlines():

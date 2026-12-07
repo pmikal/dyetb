@@ -1,7 +1,7 @@
 #!/bin/sh
 # dyetb regression set: check fixture, flaky case, widen case, progress case, p3 six times, mutmut cross-check,
-# the D-074 cases (monorepo, items 5-7, nothing judged), the D-075 order case (defect 21), the D-076 warm case
-# (fixture and Group 2 build p4), keep fixture, audit fixture, and the five Group 2 builds.
+# the monorepo case, the kept-logs/budget-cut/display-cap cases, the nothing-judged case, the order case,
+# the warm case (fixture and example p4), keep fixture, audit fixture, and the five example apps.
 # Usage (from the repo root): tool/tests/regress.sh [OUT]   (default regress-out)
 set -u
 OUT=${1:-regress-out}
@@ -37,13 +37,17 @@ for spec in "p1 todo_api" "p2 weather_cli" "p3 ." "p4 csv_watcher" "p5 reminder"
 done
 mkdir -p $OUT/monorepo-case
 $RUN dyetb-tool:1 sh /h/check_monorepo_case.sh /out/monorepo-case > $OUT/monorepo-case/check.txt 2>&1 || true
-mkdir -p $OUT/items567
-$RUN dyetb-tool:1 sh /h/check_items567.sh /out/items567 > $OUT/items567/check.txt 2>&1 || true
+mkdir -p $OUT/logs-cut-cap
+$RUN dyetb-tool:1 sh /h/check_logs_cut_cap.sh /out/logs-cut-cap > $OUT/logs-cut-cap/check.txt 2>&1 || true
 mkdir -p $OUT/order-case
 $RUN dyetb-tool:1 sh /h/check_order_case.sh /out/order-case > $OUT/order-case/check.txt 2>&1 || true
 mkdir -p $OUT/nothing-case
 $RUN dyetb-tool:1 sh /h/check_nothing_case.sh /out/nothing-case > $OUT/nothing-case/check.txt 2>&1 || true
 mkdir -p $OUT/warm-case
 $RUN -v "$T/fixture":/fixture:ro dyetb-tool:1 sh /h/check_warm_case.sh /out/warm-case > $OUT/warm-case/check.txt 2>&1 || true
+mkdir -p $OUT/collection-case
+$RUN dyetb-tool:1 sh /h/check_collection_case.sh /out/collection-case > $OUT/collection-case/check.txt 2>&1 || true
+mkdir -p $OUT/newfile-case
+$RUN -v "$T/fixture":/fixture:ro dyetb-tool:1 sh /h/check_newfile_case.sh /out/newfile-case > $OUT/newfile-case/check.txt 2>&1 || true
 TOOL=$TOOL sh tool/tests/audit_fixture_env.sh "$OUT/audit-fixture" > "$OUT/audit-fixture.log" 2>&1 || true
 echo "regression done: $OUT"

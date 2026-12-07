@@ -1,8 +1,8 @@
-# order_case (D-075 item 2, defect 21)
+# order_case
 
 A public fixture with order-dependent tests. Each `test_a*` / `test_b*` test passes only after the
 setup test of its file has run in the same process. The setup test is the slowest, so dyetb (fastest
-first) runs it last; run alone, each order-dependent test fails. D-038's rule sets each aside after it
+first) runs it last; run alone, each order-dependent test fails. dyetb sets each aside after it
 catches a break and then fails on unchanged code.
 
 Expected (`expected.json`): `scale` and `shift` are "not judged: a test that runs this line is

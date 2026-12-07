@@ -1,4 +1,4 @@
-"""D-042 item 6: compare a narrow-with-widening report with a full-mode report of the same code.
+"""Compare a narrow-with-widening report with a full-mode report of the same code.
 Usage: python compare_modes.py narrow.json full.json  -> prints a diff; exit 0 if verdicts are equal."""
 import json
 import sys

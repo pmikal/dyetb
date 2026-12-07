@@ -1,8 +1,8 @@
-"""Claimed-unit-test label rule, shared by Part A measurement (plugin.py) and
-Group 1 selection criterion e (harness/o4_walk.py). No pytest import, so the walk can use it."""
+"""Claimed-unit-test label rule, used by the isolation instrument (plugin.py).
+No pytest import, so code outside a pytest run can use it too."""
 import re
 
-# Owner's label reading, 2026-11-30 (D-029), one reading for Group 1 selection and measurement:
+# How a test counts as labelled non-unit:
 # whole words split on / _ - . ; a directory name, pytest marker or separate CI job counts for
 # any of DIR_WORDS; a file name alone counts only for FILE_WORDS.
 DIR_WORDS = ("integration", "e2e", "functional", "system")
@@ -46,7 +46,7 @@ def path_evidence(path):
 
 
 def label_reason(nodeid, marker_names, ci_rules):
-    """Claimed-unit-test labels (SPEC 5.2, owner's reading D-029).
+    """Claimed-unit-test labels (the rule above).
 
     Returns (reason or None, note or None). Reason is evidence:word, evidence one of
     dir, marker, ci-job, file. The note records a label word that did not count

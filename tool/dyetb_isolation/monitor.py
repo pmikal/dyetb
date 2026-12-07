@@ -1,4 +1,4 @@
-"""In-process hooks for the Part A instrument.
+"""In-process hooks for the isolation instrument.
 
 One PEP 578 audit hook sees sockets, subprocesses, file opens, sqlite3 and
 tempfile from anywhere in the process. Three small shims add what the audit
@@ -6,8 +6,9 @@ events do not give: time.sleep and asyncio.sleep (no audit event in 3.12),
 and database drivers (to tell a socket database from other traffic, and to see
 drivers whose sockets live in C code, such as libpq).
 
-Definitions follow dyetb/SPEC.md section 5.2. Every reading that the text does
-not settle is listed under "Interpretations" in ../README.md.
+A test "leaves the process" when it reaches a database over a socket, a supplied
+service, a non-loopback address or a loopback listener owned by another process,
+starts another program, or uses a SQLite file outside temp (see LEAVING below).
 """
 import asyncio
 import contextvars
@@ -40,8 +41,8 @@ SLEEP_LONG = "sleep_long"                  # real sleep >= 50 ms
 ALL_KINDS = (NET_EXTERNAL, LOOPBACK_OWN, LOOPBACK_OTHER, LOOPBACK_UNKNOWN,
              LOOPBACK_NOLISTENER, SOCKET_DB, SUPPLIED, INPROC_DB, SQLITE_OUTSIDE,
              PROGRAM, WRITE_OUTSIDE, SLEEP_LONG)
-# SPEC 5.2 "Leaving the process", plus SQLite outside temp (owner 2026-11-30, DEV-007:
-# the frozen text blocks it and the block set equals the leaving set; README Interpretation 1).
+# Leaving the process. SQLite outside temp is included: block mode blocks it, and the
+# block set equals the leaving set.
 LEAVING = frozenset({SOCKET_DB, SUPPLIED, NET_EXTERNAL, LOOPBACK_OTHER, PROGRAM, SQLITE_OUTSIDE})
 BLOCK_SET = LEAVING
 
@@ -219,7 +220,7 @@ class Monitor:
         return rec
 
     def push_fixture(self, name):
-        """Events until pop_fixture go to a shared fixture's own record (README Interpretation 13)."""
+        """Events until pop_fixture go to a shared fixture's own record, counted for every test that depends on it."""
         rec = Record("fixture:" + name)
         self.fixture_stack.append(rec)
         return rec
@@ -271,7 +272,7 @@ class Monitor:
         block = kind in self.block_kinds and self.current is not None
         rec.add(kind, self.phase, blocked=block, **detail)
         if block:
-            raise error_cls("dyetb-parta block mode: %s %s" % (kind, detail.get("target", "")))
+            raise error_cls("dyetb isolation block mode: %s %s" % (kind, detail.get("target", "")))
 
     # ---- network ---------------------------------------------------------
     def _add_service(self, spec):
@@ -568,7 +569,7 @@ class Monitor:
         block = self.mode == "block" and self.sleep_raise and self.current is not None
         rec.add(SLEEP_LONG, self.phase, blocked=block, how=how, seconds=secs)
         if block:
-            raise BlockedSleepError("dyetb-parta sleep-raise run: %s(%s)" % (how, secs))
+            raise BlockedSleepError("dyetb isolation sleep-raise run: %s(%s)" % (how, secs))
         rec.sleep_requested += secs
         return (rec, time.perf_counter())
 

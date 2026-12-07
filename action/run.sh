@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dyetb GitHub Action, the run step (D-076). Runs dyetb check (or warm), never fails on findings.
+# dyetb GitHub Action, the run step. Runs dyetb check (or warm), never fails on findings.
 # Writes $DYETB_OUT/{report.json,report.txt,progress.log,status.json} and step outputs
 # exit-code, kind, findings, report. kind is one of: clean, findings, budget, nothing_judged,
 # could_not_run, crashed, warm.

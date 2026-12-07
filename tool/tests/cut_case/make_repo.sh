@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the cut case as a git repo in $1 (D-075; item 6 of D-074 without defect 21). The change makes
+# Builds the cut case as a git repo in $1 (the budget cut, with no order-dependent tests). The change makes
 # `items.pop()` the loop's only step: removing it makes drain() loop for ever, so the break's pytest run
 # hangs until it is cut. The test sleeps 4 s, so the break's own timeout (10 x clean time) is about 50 s,
 # longer than the budget left after setup: the budget, not the timeout, ends the run, and the line is

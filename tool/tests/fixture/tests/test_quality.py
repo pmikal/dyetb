@@ -1,4 +1,4 @@
-"""Tests for the dyetb check seeded cases. Clean for Part A: nothing leaves the process.
+"""Tests for the dyetb check seeded cases. Clean for the isolation instrument: nothing leaves the process.
 
 test_discount_runs is weak on purpose: it runs discount() and checks nothing, so every break
 in discount() must survive. The other tests check exact results.
@@ -36,7 +36,7 @@ def test_safe_ratio():
 
 
 def test_price_with_tax_again():
-    """Seeded duplicate (SPEC v4 Step 4a): the same checks as test_price_with_tax."""
+    """Seeded duplicate for dyetb audit: the same checks as test_price_with_tax."""
     assert quality.price_with_tax(100, 10) == 110
     assert quality.price_with_tax(0, 10) == 0
     assert quality.price_with_tax(7, 50) == 10

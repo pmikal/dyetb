@@ -1,4 +1,4 @@
-"""Which test files reach a changed module through imports (D-042 items 1, 2).
+"""Which test files reach a changed module through imports.
 
 A static import graph of the project (the copy), read with `ast`; no code is run.
  - narrow: test files that import the changed module directly (by name, or `from pkg import mod`)
@@ -10,7 +10,7 @@ A static import graph of the project (the copy), read with `ast`; no code is run
    under its folder, in both sets (pytest loads it for those files)
 Imports inside functions count too. What this cannot see: imports by string (importlib,
 entry points, `pytest_plugins`), and code reached without importing its module. That is why a
-"no test noticed" verdict is never given from the narrow set alone (D-042 item 1).
+"no test noticed" verdict is never given from the narrow set alone.
 """
 import ast
 import os
@@ -113,7 +113,7 @@ class ImportGraph:
     def top_importers(self, target):
         """Test files whose import at collection runs `target`: their module-level imports (not those
         inside a function) reach it, directly or through other modules' module-level imports, or a
-        conftest.py over them does (D-075 item 1)."""
+        conftest.py over them does."""
         if not hasattr(self, "_top_rev"):
             self._top_rev = {}
             for a in self.files:
@@ -148,6 +148,12 @@ class ImportGraph:
                 d = os.path.dirname(c)
                 out |= {t for t in tests if not d or t.startswith(d + "/")}
         return out
+
+    def importers_of(self, target):
+        """Test files that import `target`, directly or through other project modules (or under a
+        conftest.py that does)."""
+        tests = {f for f in self.files if is_test_path(f) and os.path.basename(f) != "conftest.py"}
+        return self._with_conftest(self._closure({target}) - {target}, tests)
 
     def select(self, changed):
         """(narrow, wide, distance) for the changed source files. distance: test file -> import hops."""

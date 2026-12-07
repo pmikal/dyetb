@@ -1,4 +1,4 @@
-"""Seeded cases for dyetb check's flaky-judge safeguards (D-038). Expected results: expected.json."""
+"""Seeded cases for dyetb check's flaky-judge safeguards. Expected results: expected.json."""
 
 
 def double(x):

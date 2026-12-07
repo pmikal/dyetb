@@ -1,4 +1,4 @@
-"""Check the widening case (D-042 item 1): python check_widen_case.py narrow.json full.json expected.json"""
+"""Check the widening case: python check_widen_case.py narrow.json full.json expected.json"""
 import json
 import subprocess
 import sys

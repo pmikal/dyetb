@@ -1,4 +1,4 @@
-"""Markers. e2e is a label; slow is not one under the owner's reading (D-029)."""
+"""Markers. e2e is a label; slow is not one."""
 import pytest
 
 from fixture_app import net, timing

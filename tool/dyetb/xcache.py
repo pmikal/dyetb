@@ -1,12 +1,14 @@
-"""Cross-commit cache (D-050 item 8): map and screening results keyed on file content, not on
+"""Cross-commit cache: map and screening results keyed on file content, not on
 the commit, so a new commit redoes only what its changes touch.
 
 Map, one entry per test file. Key: dyetb version, Python, installed packages, the test file's
 content, the content of every conftest.py pytest loads for it, and the repo's pytest
 configuration files. The entry records, for the tests in that file, their clean results and
 which lines of every project source file they ran, and the content of each source file they
-ran. It is used again only if each of those source files is unchanged. So a test file whose
-tests ran a changed file is mapped again; one whose tests never ran it is not.
+ran, or that its import ran. It is used again only if each of those source files is unchanged and
+no source file was added to, or removed from, any folder holding one of them (a new module in a
+package the tests use may be imported or discovered there). So a test file whose tests ran a
+changed file, or whose package gained a file, is mapped again; one whose tests never ran it is not.
 
 Screening, one entry per test. Same key (the test's own file, its conftest files, the
 configuration). Only "passed in every screening run" is kept; a test that was set aside is
@@ -15,10 +17,10 @@ always screened again.
 Lines that run when a module is imported are kept per source file content.
 
 Risks (also in the README):
- 1. A test can change because of a source file it never ran inside a test: code that runs when a
-    module is imported (a registration, a module-level constant used elsewhere), or a call made
-    through dynamic dispatch. Its old map entry is then used although its coverage or result
-    changed.
+ 1. A test can change because of a source file it never ran or imported, in a folder it never
+    used: a module loaded by name from elsewhere (an entry point, a plugin path in configuration),
+    or a call made through dynamic dispatch. Its old map entry is then used although its coverage
+    or result changed.
  2. A test can turn flaky because of a source change while its own file is unchanged; its old
     screening result would say it is reliable.
 What covers them: every break is judged by running the tests on the new code. A test that
@@ -55,6 +57,7 @@ class XCache:
         self.root = ws_root
         self.dir = os.path.join(cache_root, "xc", env_key()) if (cache_root and enabled) else None
         self._sha = {}
+        self._dirs = None
         self.map_hits = self.map_misses = self.screen_hits = self.screen_misses = 0
         self.sources = sorted(self._sources()) if self.dir else []
 
@@ -114,11 +117,23 @@ class XCache:
         os.replace(p + ".tmp", p)
 
     # ---- map entries ----------------------------------------------------------------------
+    def _listing(self, d):
+        """Hash of the project source files and source subfolders directly in folder `d`."""
+        if self._dirs is None:
+            kids = {}
+            for rel in self.sources:
+                parts = rel.split("/")
+                for i in range(len(parts)):
+                    kids.setdefault("/".join(parts[:i]), set()).add(parts[i] + ("/" if i < len(parts) - 1 else ""))
+            self._dirs = {k: hashlib.sha256("|".join(sorted(v)).encode()).hexdigest()[:20] for k, v in kids.items()}
+        return self._dirs.get(d, "-")
+
     def get_map(self, test_file):
         if not self.on:
             return None
         e = self._get("map", self.file_key(test_file))
-        if e is None or any(self.sha(r) != h for r, h in e.get("deps", {}).items()):
+        if (e is None or any(self.sha(r) != h for r, h in e.get("deps", {}).items())
+                or any(self._listing(d) != h for d, h in e.get("dirs", {}).items())):
             self.map_misses += 1
             return None
         self.map_hits += 1
@@ -127,7 +142,9 @@ class XCache:
     def put_map(self, test_file, entry):
         if self.on:
             entry = dict(entry)
-            entry["deps"] = {r: self.sha(r) for r in entry.get("lines", {})}
+            used = set(entry.get("lines", {})) | set(entry.get("collect", {}))
+            entry["deps"] = {r: self.sha(r) for r in used}
+            entry["dirs"] = {d: self._listing(d) for d in {os.path.dirname(r).replace(os.sep, "/") for r in used}}
             self._put("map", self.file_key(test_file), entry)
 
     def get_imp(self, rel):

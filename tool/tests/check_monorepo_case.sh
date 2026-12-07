@@ -1,5 +1,5 @@
 #!/bin/sh
-# D-074 item 2 (defect 15): a monorepo whose subprojects each have their own pytest configuration.
+# A monorepo whose subprojects each have their own pytest configuration.
 # Runs inside dyetb-tool:1 with the tool on PYTHONPATH. Usage: check_monorepo_case.sh OUTDIR
 O="$1"; mkdir -p "$O"
 sh /h/monorepo_case/make_repo.sh /tmp/m >/dev/null; cd /tmp/m

@@ -1,4 +1,4 @@
-"""Setup for `dyetb check` under a hard budget (D-042 items 3-5).
+"""Setup for `dyetb check` under a hard budget.
 
  - Progress: every phase is printed to stderr as it starts, with the elapsed time.
  - The coverage map is built in batches of test files, each batch cached, so a run stopped by the
@@ -178,7 +178,7 @@ def map_files(ws, test_files, measured, deadline, cache, progress, label="covera
         startup.append(got["startup"])
         info["batches"] += 1
         info["files_mapped"] += len(batch) if batch else 0
-    credit_collect(lines, coll)     # D-075 item 1: after every batch is merged
+    credit_collect(lines, coll)     # import-time lines: credited after every batch is merged
     for r in imp:
         imp[r] -= set(lines.get(r, {}))
     info["wall_s"] = round(time.perf_counter() - t0, 2)
@@ -242,7 +242,7 @@ def read_external(path, ws, rel_files):
 
 
 def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches, xc):
-    """D-050 item 8. Same result as map_files, but entries are per test file and keyed on content
+    """Cross-commit map. Same result as map_files, but entries are per test file and keyed on content
     (xcache.py). Every project source file is measured, so an entry stays usable on a later
     commit for any changed file."""
     measured = sorted(measured)
@@ -265,7 +265,7 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
                 dst = lines.setdefault(r, {})
                 for k, v in per.items():
                     dst.setdefault(int(k), set()).update(v)
-        for r, ls in e.get("collect", {}).items():     # D-075 item 1: lines this file's import ran
+        for r, ls in e.get("collect", {}).items():     # lines this file's import ran
             if r in want:
                 dst = coll.setdefault(r, {})
                 for k in ls:
@@ -360,7 +360,7 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
                     imp[r] = braw[r]
                     xc.put_imp(r, braw[r])
                     meas[r] = ws.path(r)
-    credit_collect(lines, coll)     # D-075 item 1: after every batch and cached file is merged
+    credit_collect(lines, coll)     # import-time lines: credited after every batch and cached file is merged
     for r in imp:
         imp[r] = set(imp[r]) - set(lines.get(r, {}))
     info["wall_s"] = round(time.perf_counter() - t0, 2)

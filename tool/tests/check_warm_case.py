@@ -1,4 +1,4 @@
-"""D-076: the warm cache is used and changes no verdict. Usage: warm.json warmcheck.json cold.json"""
+"""The warm cache is used and changes no verdict. Usage: warm.json warmcheck.json cold.json"""
 import json
 import sys
 

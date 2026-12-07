@@ -1,4 +1,4 @@
-"""Compare dyetb check and keep on tool/tests/order_case with its expected.json (D-075 item 2).
+"""Compare dyetb check and keep on tool/tests/order_case with its expected.json.
 Usage: CHECK_JSON KEEP_JSON EXPECTED"""
 import json
 import sys

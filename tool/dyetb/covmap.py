@@ -2,7 +2,7 @@
 determines the minimal set of tests that need to be run in an attempt to kill a mutant").
 
 One instrumented run of the whole suite in the private copy, one coverage context per test
-node id (same mechanism as the Part A instrument). Only the files of interest are measured.
+node id (same mechanism as the isolation instrument, dyetb_isolation). Only the files of interest are measured.
 """
 import os
 import time
@@ -19,7 +19,7 @@ class CovMap:
     startup: float                    # wall minus the sum of test durations
     run: object = None
     outside_copy: list = field(default_factory=list)   # files of interest imported from outside the copy
-    collect: dict = field(default_factory=dict)        # relpath -> {line: tests} run at import (D-075)
+    collect: dict = field(default_factory=dict)        # relpath -> {line: tests} run at import
 
     def tests_for(self, rel, line):
         return self.lines.get(rel, {}).get(line, set())
@@ -34,9 +34,9 @@ class CovMap:
 def read_lines(ws, data_path, rel_files, raw=False, shared=None, collect_out=None):
     """(lines, import_only, measured) from a coverage data file with one context per test.
     raw=True: import_only holds every line run outside a test, also those a test ran too.
-    shared: {shared context: [test ids]} from the run (plugin.SHARED, D-074 item 3): a line run in
+    shared: {shared context: [test ids]} from the run (plugin.SHARED): a line run in
     a fixture's shared context counts as run by every test that fixture serves; a line run in a
-    test file's collection context counts for that file's tests only if some test also runs it (D-075).
+    test file's collection context counts for that file's tests only if some test also runs it.
     collect_out (dict, filled): {rel: {line: tests}} for every line run outside a test (at import:
     in a collection context, whose tests are given, or in no context), so a map built in batches can
     credit them once all batches are merged (credit_collect)."""
@@ -63,8 +63,8 @@ def read_lines(ws, data_path, rel_files, raw=False, shared=None, collect_out=Non
                         collect_out.setdefault(rel, {}).setdefault(ln, set()).update(shared.get(c, ()))
                 if tests:
                     # a test file's import at collection: its tests judge the line only where a test
-                    # already runs it (owner's ruling D-075 item 1, option A). Lines run only at
-                    # import stay import-only and are not broken (D-050)
+                    # already runs it. Lines run only at import stay import-only and are not
+                    # broken: no test exercises them on its own
                     for c in ctxs:
                         if c.startswith("@collect:"):
                             tests.update(shared.get(c, ()))
@@ -77,7 +77,7 @@ def read_lines(ws, data_path, rel_files, raw=False, shared=None, collect_out=Non
 
 
 def credit_collect(lines, collect):
-    """D-075 item 1 (option A), for a map merged from several runs: where some test runs a line, the
+    """For a map merged from several runs: where some test runs a line, the
     tests of every file whose import at collection ran it judge it too. Lines no test runs stay
     import-only. Changes `lines` in place."""
     for rel, per in collect.items():

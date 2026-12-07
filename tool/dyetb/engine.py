@@ -1,20 +1,20 @@
 """Judging one break: shared by `dyetb check` and `dyetb audit`.
 
-Rules (D-035, D-037, D-038):
+Rules:
  - caught = a judging test fails, errors or times out with the break in place
  - flaky tests do not judge: a test that catches a break is re-run at once on the unchanged
    code; if it does not pass there it is set aside and the break is judged again without it
  - a kill must repeat: the catching test is run again with the same break; if it passes the
-   second time the break is "unstable" (shown as a finding, labelled; D-039)
- - D-075 item 2 (reporting only): a break no judge caught, after a test that runs its line was set
+   second time the break is "unstable" (shown as a finding, labelled)
+ - reporting only: a break no judge caught, after a test that runs its line was set
    aside while judging it, is "not judged: a test that runs this line is unreliable", naming the
    test, never "no test noticed"; a break that reaches MAX_ASIDE_ROUNDS set-aside rounds is too
 """
 import time
 
 CAUGHT = {"failed", "error"}
-NOT_TRIED = "not tried (budget)"   # D-074 item 4: the budget ran out before this break was judged
-# D-075 item 2 (defect 21): D-038's judging rule stands; only the report changes. A break that no
+NOT_TRIED = "not tried (budget)"   # the budget ran out before this break was judged
+# The judging rule above stands; only the report changes. A break that no
 # judge caught after a test that runs its line was set aside while judging it is not judged, never
 # "no test noticed". Nor is a break that needed more than MAX_ASIDE_ROUNDS set-aside rounds.
 UNRELIABLE = "not judged: a test that runs this line is unreliable"
@@ -54,13 +54,13 @@ def run_break(ws, rel, new_text, tests, set_aside, timeout_for, stop_first=True,
     """Judge one break (the file `rel` replaced by `new_text`) with `tests` (fastest first).
     `set_aside` (dict) may grow. Returns a dict with status, caught_by, how, tests_run, wall_s, results.
     deadline (perf_counter time): every run is cut to the time left; a break the budget cuts short
-    is NOT_TRIED, never "caught" by the cut (D-074 item 4: a judge set aside per run, one at a time,
-    once kept a break running an hour past the budget).
-    D-075 item 2: a judge of this break set aside while it is judged makes a "survived" verdict
+    is NOT_TRIED, never "caught" by the cut (setting judges aside per run, one at a time,
+    could otherwise keep a break running long past the budget).
+    A judge of this break set aside while it is judged makes a "survived" verdict
     UNRELIABLE, naming the test. prior: tests from an earlier judging of this break (its catchers and
     those set aside then), for a re-judging after one of them was set aside. line_aside[line_key]:
     tests set aside while judging another break of the same line (a line can have several breaks);
-    they count too ("set aside while judging that line's break", D-075). MAX_ASIDE_ROUNDS set-aside
+    they count too ("set aside while judging that line's break"). MAX_ASIDE_ROUNDS set-aside
     rounds in one call stop the judging, and the break is UNRELIABLE too."""
     r = _run_break(ws, rel, new_text, tests, set_aside, timeout_for, stop_first, deadline,
                    list(prior) + sorted((line_aside or {}).get(line_key, ())))

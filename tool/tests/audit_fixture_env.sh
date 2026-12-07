@@ -1,10 +1,10 @@
 #!/bin/sh
-# dyetb audit on the fixture in the same environment as the Part A fixture check:
+# dyetb audit on the fixture in the same environment as the isolation instrument fixture check:
 # an internal Docker network with the dyetb-peer container, and the fixture's local services started
 # in the test container. Usage (from the repo root): tool/tests/audit_fixture_env.sh OUT_DIR
 set -eu
 OUT=$1; mkdir -p "$OUT"; chmod 777 "$OUT"
-NET=dyetb-audit-net; IMAGE=dyetb-parta-check:1
+NET=dyetb-audit-net; IMAGE=dyetb-isolation-check:1
 docker build -q -t "$IMAGE" tool/tests/peer >/dev/null
 docker rm -f dyetb-peer >/dev/null 2>&1 || true; docker network rm "$NET" >/dev/null 2>&1 || true
 docker network create --internal "$NET" >/dev/null

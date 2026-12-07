@@ -7,8 +7,8 @@ DYETB_COV_INCLUDE  os.pathsep-separated file paths to measure (only these files)
 DYETB_ORDER     "1": run the selected tests in the order of the DYETB_SELECT file
 DYETB_STREAM    path: append each test's node id as it finishes (survives a stopped run)
 
-Per-test coverage contexts are the same mechanism as the Part A instrument
-(dyetb_parta/plugin.py: coverage switch_context per node id), reimplemented without
+Per-test coverage contexts are the same mechanism as the isolation instrument
+(dyetb_isolation/plugin.py: coverage switch_context per node id), reimplemented without
 the audit hooks.
 """
 import json
@@ -19,9 +19,9 @@ import time
 import pytest
 
 _STATE = {"cov": None, "reports": {}, "dur": {}, "selected": None, "missing": [], "collected": [], "rid": None,
-          "rootdir": None, "inifile": None, "ctx": [""], "shared": {}, "items": []}
+          "rootdir": None, "inifile": None, "ctx": [""], "shared": {}, "items": [], "failed": {}}
 
-# D-074 item 3 (defects 13, 16): code that runs on behalf of many tests, outside any one test's own
+# Code that runs on behalf of many tests, outside any one test's own
 # run, gets a shared coverage context, later credited to every test it serves:
 #   "@collect:<test file>"                         import of a test file at collection: its tests
 #   "@fixture:<scope>:<argname>:<where defined>"   setup of a fixture of wider scope than a function:
@@ -31,7 +31,7 @@ SHARED = "@"
 
 
 def _rid(nodeid):
-    """D-074 item 2: test ids relative to the folder pytest was started in (dyetb's copy of the repo),
+    """Test ids relative to the folder pytest was started in (dyetb's copy of the repo),
     not to pytest's rootdir. In a monorepo pytest takes its rootdir from the subproject's own
     configuration, so its ids lack the subproject's folder; dyetb names every file from the repo root."""
     f = _STATE["rid"]
@@ -64,7 +64,7 @@ def _start_cov():
     os.environ["COVERAGE_CORE"] = "ctrace"
     import coverage
     inc = os.environ.get("DYETB_COV_INCLUDE", "")
-    if inc.startswith("@"):     # a long list is passed in a file (D-050: the cross-commit map measures every source file)
+    if inc.startswith("@"):     # a long list is passed in a file (the cross-commit map measures every source file)
         with open(inc[1:]) as fh:
             inc = os.pathsep.join(fh.read().split("\n"))
     include = [p for p in inc.split(os.pathsep) if p]
@@ -88,7 +88,7 @@ def pytest_configure(config):
 def pytest_collection_modifyitems(session, config, items):
     path = os.environ.get("DYETB_SELECT")
     seed = os.environ.get("DYETB_SHUFFLE_FILES")
-    if seed and not path:    # audit's timing run (D-050): test files in a seeded order, each file's tests in order
+    if seed and not path:    # audit's timing run: test files in a seeded order, each file's tests in order
         import random
         files = []
         for it in items:
@@ -108,7 +108,7 @@ def pytest_collection_modifyitems(session, config, items):
     keep, drop = [], []
     for it in items:
         (keep if _rid(it.nodeid) in wanted else drop).append(it)
-    if os.environ.get("DYETB_ORDER") == "1":   # run in the order given (fastest first, D-037)
+    if os.environ.get("DYETB_ORDER") == "1":   # run in the order given (fastest first)
         rank = {n: i for i, n in enumerate(order)}
         keep.sort(key=lambda it: rank[_rid(it.nodeid)])
     found = {_rid(it.nodeid) for it in keep}
@@ -123,7 +123,7 @@ def pytest_collection_modifyitems(session, config, items):
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_protocol(item, nextitem):
     cov = _STATE["cov"]
-    if os.environ.get("DYETB_COV_NO_CONTEXT") == "1":   # measurement only (D-046): one plain coverage run
+    if os.environ.get("DYETB_COV_NO_CONTEXT") == "1":   # measurement only: one plain coverage run
         cov = None
     nid = _rid(item.nodeid)
     _STATE["ctx"].append(nid)
@@ -181,6 +181,22 @@ def pytest_make_collect_report(collector):
         _unshared(cov)
 
 
+def pytest_collectreport(report):
+    """A test file (or folder) pytest could not collect, with the reason, so dyetb can say why it
+    was left out instead of dropping it silently."""
+    if report.failed:
+        _STATE["failed"][_rid(report.nodeid or ".").split("::", 1)[0]] = _why(str(report.longrepr))
+
+
+def _why(text):
+    if "import file mismatch" in text:
+        return ("import file mismatch: another test file with the same name was imported first "
+                "(no __init__.py, collected in the same pytest run)")
+    err = [ln[1:].strip() for ln in text.splitlines() if ln.startswith("E ") and ln[1:].strip()]
+    last = err[-1] if err else next((ln.strip() for ln in reversed(text.splitlines()) if ln.strip()), "")
+    return last[:300] or "collection error"
+
+
 def pytest_runtest_logreport(report):
     nid = _rid(report.nodeid)
     _STATE["reports"].setdefault(nid, []).append(report)
@@ -216,6 +232,7 @@ def pytest_sessionfinish(session, exitstatus):
            "missing": _STATE["missing"], "exitstatus": int(exitstatus), "collected": _STATE["collected"],
            "rootdir": _STATE["rootdir"], "inifile": _STATE["inifile"], "shared": _shared_users(),
            "collect_errors": int(getattr(session, "testsfailed", 0)) if exitstatus == 2 else 0,
+           "collect_failed": _STATE["failed"],
            "modules": {n: getattr(m, "__file__", None) for n, m in list(sys.modules.items())
                        if getattr(m, "__file__", None)}}
     with open(path, "w") as fh:

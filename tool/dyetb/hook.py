@@ -1,5 +1,5 @@
 """Agent hook (Claude Code hooks protocol): `dyetb keep` on every test file the agent writes, and
-existing tests and source files protected (SPEC v4 §6 item 4; D-021; H&C §2.2-2.3: "does not
+existing tests and source files protected (H&C §2.2-2.3: "does not
 regress" holds only if existing tests and code are untouched).
 
   dyetb hook pre    PreToolUse on Write|Edit|MultiEdit: a file that existed before the agent
@@ -12,8 +12,8 @@ regress" holds only if existing tests and code are untouched).
   dyetb hook settings   print the hooks block to put in .claude/settings.json
 
 Limit: shell commands are not inspected by the hook. For full protection make existing files
-read-only as well (`dyetb protect`, undone with `dyetb protect --undo`), as the dyetb test runner does (D-021).
-Both the hook and `dyetb protect` are opt-in and off by default (D-039).
+read-only as well (`dyetb protect`, undone with `dyetb protect --undo`), as the dyetb test runner does.
+Both the hook and `dyetb protect` are opt-in and off by default.
 """
 import datetime
 import io
@@ -85,7 +85,7 @@ def post(event, root):
         advice_only = json.load(open(jp)).get("reason", "").startswith("adds no new catching power")
     except (OSError, ValueError):
         advice_only = False
-    if code == 0 or advice_only:   # "adds no new catching power" is advice, not a block (D-039)
+    if code == 0 or advice_only:   # "adds no new catching power" is advice, not a block
         return 0, {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
     return 0, {"decision": "block", "reason": text}
 
@@ -101,7 +101,7 @@ PROTECT_JOURNAL = os.path.join(STATE, "protect-journal.json")
 
 
 def protect(root):
-    """Make every existing .py file read-only (new files can still be created). Opt-in (D-039).
+    """Make every existing .py file read-only (new files can still be created). Opt-in.
 
     Each file's original mode is written to .dyetb/protect-journal.json *before* it is changed, so
     `dyetb protect --undo` can always restore it, even if this command is killed mid-run. If the

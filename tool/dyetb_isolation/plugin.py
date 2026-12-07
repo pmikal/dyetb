@@ -1,4 +1,4 @@
-"""pytest plugin for the Part A instrument. Load with `-p dyetb_parta.plugin`.
+"""pytest plugin for the isolation instrument. Load with `-p dyetb_isolation.plugin`.
 
 Writes one JSON line per test to --dyetb-out, plus <out>.meta.json for the run.
 """
@@ -13,17 +13,17 @@ import pytest
 
 from . import monitor as M
 
-from .labels import DIR_WORDS, FILE_WORDS, label_reason, words  # noqa: F401  (D-029)
+from .labels import DIR_WORDS, FILE_WORDS, label_reason, words  # noqa: F401
 
 
 def pytest_addoption(parser):
-    g = parser.getgroup("dyetb-parta", "dyetb Part A isolation instrument")
+    g = parser.getgroup("dyetb-isolation", "dyetb isolation instrument")
     g.addoption("--dyetb-mode", choices=["off", "trace", "block"], default="off")
     g.addoption("--dyetb-out", default=None, help="per-test JSON lines file")
     g.addoption("--dyetb-sleep-raise", action="store_true",
                 help="block mode only: a real sleep >= 50 ms raises (optional separate run)")
     g.addoption("--dyetb-block-inproc-db", action="store_true",
-                help="block mode only: also block sqlite :memory: and sqlite in temp (Group 2 second figure)")
+                help="block mode only: also block sqlite :memory: and sqlite in temp (a second, stricter run)")
     g.addoption("--dyetb-service", action="append", default=[],
                 help="supplied service, host:port or unix:/path (repeatable)")
     g.addoption("--dyetb-cov-source", action="append", default=[], help="coverage source (repeatable)")
@@ -31,7 +31,7 @@ def pytest_addoption(parser):
     g.addoption("--dyetb-ci-exclude", default=None,
                 help="file of '<nodeid prefix><TAB><CI job>' lines: tests in a separate non-unit CI job "
                      "(recorded as a label; nothing is excluded)")
-    # DEV-007 (owner, 2026-11-30): every test counts; labels are recorded as detail only.
+    # Every test counts; labels are recorded as detail only.
 
 
 class _State:
@@ -112,7 +112,7 @@ def _ci_rules(path):
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(session, config, items):
-    """Record each test's label (D-029 reading). Nothing is deselected: all tests count (DEV-007)."""
+    """Record each test's label (see labels.py). Nothing is deselected: all tests count."""
     st = _st(config)
     if st is None:
         return
@@ -147,7 +147,7 @@ def pytest_runtest_protocol(item, nextitem):
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_fixture_setup(fixturedef, request):
     """Shared fixtures (scope wider than function): their setup events go to the
-    fixture's own record and count for every test that depends on it (Interpretation 13)."""
+    fixture's own record and count for every test that depends on it."""
     st = _st(request.config)
     if st is None or fixturedef.scope == "function":
         yield
@@ -251,7 +251,7 @@ def _build(item, rec, dur, st):
     fixtures, via = _via_fixture(item, st)
     vd = via.to_dict()
     out.update(direct)
-    # Totals: direct and through shared fixtures together (the owner's 5% figure uses both).
+    # Totals: direct and through shared fixtures together.
     counts = dict(direct["counts"])
     for k, v in vd["counts"].items():
         counts[k] = counts.get(k, 0) + v

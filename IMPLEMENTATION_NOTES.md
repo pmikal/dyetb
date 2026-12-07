@@ -1,8 +1,8 @@
-# IMPLEMENTATION_NOTES
+# Design notes
 
-What dyetb implements from five papers, what it defers, and what does not apply to a local tool, with the papers' own section numbers. Step 0 of SPEC Version 4.
+What dyetb takes from five papers, and where it differs: what it implements, what it defers, and what does not apply to a local tool, with the papers' own section numbers.
 
-**Rule for every other document:** dyetb says it does what Google or Meta do only where a row below, marked **implement**, backs it.
+**Rule for dyetb's other documents:** dyetb says it does what Google or Meta do only where a row below, marked **implement**, backs it.
 
 ---
 
@@ -16,29 +16,7 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 | **H&C** | Harman, O'Hearn, Sengupta. *Harden and Catch for Just-in-Time Assured LLM-Based Software Testing: Open Research Challenges.* arXiv 2504.16472 (FSE Companion '25 keynote) | arXiv v2, 17 pp. | **Yes** (Fig. 1 Venn diagram is an image) |
 | **VP** | Vera-Pérez, Danglot, Monperrus, Baudry. *A comprehensive study of pseudo-tested methods.* arXiv 1807.05030 (EMSE 2019) | arXiv v2, 33 pp. (not compared with the journal version) | **Yes** |
 
-**Corrections to the owner's brief:**
-- H&C has three authors (Harman, O'Hearn, Sengupta), not "Harman et al.".
-
-**Process:**
-- One reading session per paper group, plus one session that surveyed mutation engines.
-- Each wrote detailed notes with verbatim quotes, now in `docs/sources/`:
-  - `google.md`
-  - `meta.md`
-  - `vera-perez.md`
-  - `engines.md`
-- A separate session that wrote none of the notes then checked them (`docs/sources/check-report.md`):
-  - It searched for all 500 quoted strings in the extracted text.
-  - It compared each cited section number with the heading above the passage.
-  - It re-read every **implement** item and every reported number.
-- **Result of the check:**
-  - The quotes, numbers and verdicts hold.
-  - There was one inexact quote (VP §2.2; same meaning).
-  - There were three mis-sectioned citations, all corrected below:
-    - TSE's "eligible for mutation" sentence is in the §2 introduction.
-    - SEIP's codebase size is in §2.2 and §3.
-    - ACH's 32% figure is "classes with any TestGen-LLM test", not classes with a mutant-killing test.
-  - It also flagged one inconsistency in a paper: ACH §5.3 says 61% of equivalent mutants are comment-only, but its Table 5 gives 93/137 ≈ 68%.
-- The PDFs and extracted text are kept outside the repo (`scratch/step0/papers/`, not committed: copyright).
+Each paper was read in full. The notes below were then checked against the text by a separate reader: every quote was searched for, every cited section number was compared with the heading above the passage, and every **implement** row and reported number was re-read. One inconsistency is in a paper itself: ACH §5.3 says 61% of equivalent mutants are comment-only, but its Table 5 gives 93/137 ≈ 68%. The papers are not included here (copyright).
 
 ---
 
@@ -51,9 +29,9 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 | # | Mechanism (paper's) | Where | dyetb | Reason |
 |---|---|---|---|---|
 | G1 | Mutate only lines changed in the change under review | TSE §1, §2.1; SEIP §3 | **I** | Core of `dyetb check --base`. Changed lines come from `git diff -U0`. |
-| G2 | Only lines covered by at least one test; coverage is computed first | TSE §2 intro, §2.1–§2.2; SEIP §3 | **I** | Per-test coverage map from the Part A instrument's coverage contexts. Unreached changed lines are reported as such (the owner's rule; it matches the paper). |
+| G2 | Only lines covered by at least one test; coverage is computed first | TSE §2 intro, §2.1–§2.2; SEIP §3 | **I** | Per-test coverage map from coverage contexts, one context per test. Unreached changed lines are reported as such. |
 | G3 | Run only the tests that cover the mutated line | TSE §2.1; SEIP §2.3.2 | **I** | Engine requirement E2. |
-| G4 | At most **one mutant per line**. If it is killed, no other is tried. | TSE §2.2, §4.1, §5.3; SEIP §3 ("clutters the code review interface") | **I** | The owner asked for "at most one shown per line". The paper is stricter: one *generated* per line. dyetb follows the paper. |
+| G4 | At most **one mutant per line**. If it is killed, no other is tried. | TSE §2.2, §4.1, §5.3; SEIP §3 ("clutters the code review interface") | **I** | The paper limits the mutants *generated* per line, not only those shown. dyetb follows the paper. |
 | G5 | Operator for a line: shuffle the operators, use the first that applies | TSE §4.1 (Listing 2); SEIP §3 | **I** | The shuffle is seeded from file, line and line text, so re-runs show the same break (see G14). |
 | G6 | Targeted operator order learned from history (MinHash over AST contexts); +40% survival, +50% "please fix" | TSE §4.2–§4.5, §5.5 | **D** | Needs millions of past mutants. A local tool starts with none. |
 | G7 | Operators AOR, LCR, ROR, UOI, SBR (Mothra). Python UOI is written as a binary `+1`/`-1`. | TSE §2.2, Table 1; SEIP §3, Fig. 3 | **I** | Python `ast`: `BinOp`, `BoolOp`, `Compare`, `x±1` / `not b`, and statement → `pass`. |
@@ -65,7 +43,7 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 |---|---|---|---|---|
 | G9 | **Unproductive** mutant: equivalent, or killable but not worth a test. **Arid** node: one whose mutants would be unproductive. | TSE §1, §2, App. A; SEIP §4 | **I** | The filter's definition. User-facing text says "not worth a test". |
 | G10 | arid(N) = expert(N) for simple nodes. A compound node is arid iff all its parts are, so an `if` whose body is only logging is skipped, condition included. | TSE §3.1 Eq. 1; SEIP §4.1, App. A.1 | **I** | Bottom-up `ast` visitor. |
-| G11 | Arid nodes are labelled **before** mutation and never generated | TSE §2.2 | **I** | The owner wrote "filter before reporting". The paper filters before generating, which is cheaper and gives the same result. dyetb does that. Feedback marks (G17) apply at report time. |
+| G11 | Arid nodes are labelled **before** mutation and never generated | TSE §2.2 | **I** | Filtering before reporting would give the same result. The paper filters before generating, which is cheaper. dyetb does that. Feedback marks (G17) apply at report time. |
 | G12 | Rules: logging (call name starts `log` or receiver is `logger`); time (sleep, deadlines, waits); flags; monitoring; low-level APIs (Python `os`, `shutil`); memory and capacity; stream flush and close; cached lookups; `x != 0`, null compares, float equality boundaries, `len(x) > 0`, `zip` args, infinity; trivial methods; `==` vs equivalence; acceptable bounds | TSE §3.2, App. A.1.1–A.1.24; SEIP App. A.1 | **I** for the rules with a direct Python form. **D** for memory and capacity, gate constants, early exit, `min`/`max` bounds and programming-model frameworks (unsound and guessy). | One rule file, `dyetb/filter_rules.py`. Each rule carries its paper reference, a category (G13) and whether it is sound or unsound (G16). |
 | G13 | Four rule categories: uncompilable, equivalent, unproductive-but-killable, redundant | TSE §3.2, Table 2 | **I** | Category tags only. |
 | G14 | Python-specific rules: `if __name__ == '__main__'`; `print`; `assert`; default argument values | SEIP App. A.2.5 | **I** | Default argument values become a rule that is on by default and can be turned off. SEIP says it may reflect Google's own style. |
@@ -76,7 +54,7 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 
 | # | Mechanism (paper's) | Where | dyetb | Reason |
 |---|---|---|---|---|
-| G17 | Developers click "Please fix" or "Not useful". The rule owners **manually** generalise not-useful feedback into new rules. Automatic rule inference was future work in 2018 and is not reported as done in 2021. | TSE §2.4, §3.1, §5.1; SEIP §2.3.1, §4.1, §6 | **I** (manual form) | `dyetb mark <id> not-useful`, stored in `.dyetb/marks.jsonl` in the repo. A mark suppresses that finding id in later runs. dyetb may *suggest* a general rule, but a person accepts it into config. Any automatic generalisation would be dyetb's own, not Google's. |
+| G17 | Developers click "Please fix" or "Not useful". The people who maintain the rules **manually** generalise not-useful feedback into new rules. Automatic rule inference was future work in 2018 and is not reported as done in 2021. | TSE §2.4, §3.1, §5.1; SEIP §2.3.1, §4.1, §6 | **I** (manual form) | `dyetb mark <id> not-useful`, stored in `.dyetb/marks.jsonl` in the repo. A mark suppresses that finding id in later runs. dyetb may *suggest* a general rule, but a person accepts it into config. Any automatic generalisation would be dyetb's own, not Google's. |
 | G18 | Cap on **reported** mutants: at most 7 × the number of files in the change, picked at random from the survivors | TSE §2.3 (not in SEIP) | **I** | `max_findings = 7 × changed files`, with a seeded random pick when there are more survivors than that. |
 | G19 | Findings appear in code review next to the line and do not block submission | TSE §2.4; SEIP §3 | **I** in spirit; **N/A** for Critique itself | Plain text next to the file and line, plus JSON. The exit code is 1 when there are findings, so CI can *choose* to block. Google's default does not block; the README says so. |
 | G20 | Mutation re-runs on every snapshot. Redundant mutants are suppressed so a finding does not alternate between variants. | TSE §3.2.4 | **I** | Deterministic choice per line (G5). Stable finding id = hash of file, enclosing function, operator and normalised line text. |
@@ -86,9 +64,9 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 
 | # | Mechanism (paper's) | Where | dyetb | Reason |
 |---|---|---|---|---|
-| G22 | Usefulness = share of surfaced mutants *with feedback* marked useful: TSE 82% (80→89% after rollout); SEIP 75%. No survey, only clicks. | TSE §5.1; SEIP §5.4 | **I** as Step 4d's method | Step 4d marks drawn findings "worth writing a test for" or "not". That is the same question, asked of a sample instead of from clicks. |
-| G23 | Python had the **lowest** usefulness of all languages: 70.6% against Java's 87.2% | TSE §5.4 | — | See §6, item 1. |
-| G24 | Median mutants per change: 820 (all), 77 (one per line), **7** (arid filter plus one per line) | TSE §5.2, Table 5 | — | For the README. dyetb reports its own counts per commit in 4c. |
+| G22 | Usefulness = share of surfaced mutants *with feedback* marked useful: TSE 82% (80→89% after rollout); SEIP 75%. No survey, only clicks. | TSE §5.1; SEIP §5.4 | **I** as dyetb's evaluation method | dyetb's evaluation marks a sample of findings "worth writing a test for" or "not". That is the same question, asked of a sample instead of from clicks. |
+| G23 | Python had the **lowest** usefulness of all languages: 70.6% against Java's 87.2% | TSE §5.4 | — | dyetb's rules are adapted to Python but start with no feedback. Google reached its figures after years of rules tuned on feedback from more than 20,000 developers. |
+| G24 | Median mutants per change: 820 (all), 77 (one per line), **7** (arid filter plus one per line) | TSE §5.2, Table 5 | — | For the README. dyetb reports its own counts in each report. |
 | G25 | Not described in either paper: per-mutant timeouts, flaky-test handling, wall-clock or CPU cost (SEIP says only "within minutes"), coupling to real faults (both only cite Just et al. 2014) | — | — | dyetb's own choices (§5). dyetb cannot cite Google for these. |
 | G26 | Whole-codebase mutation score rejected as too expensive and "neither concrete nor actionable" | TSE §2; SEIP §2.2 | — | `dyetb audit` has **no** Google backing. Its first line lists sampled survivors and leads with no score. |
 
@@ -113,8 +91,8 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 | M13 | Hardening vs catching. A test that **fails** on the current code may have caught a real bug: the "Regression Only Trap" and the regression oracle. | H&C §1, §3.3, §3.6 | **I** (wording) | The reason "fails on the real code" says: "either the test is wrong or it has found a real bug; a person decides." It does not call the test junk. |
 | M14 | Weak vs strong hardening (Defs 6–7). A tool can check *weak* hardening: it passes now and fails on a plausible bad change. Whether the assertion is *right* needs an oracle. | H&C §3.3 | **I** (wording) | dyetb claims weak hardening only, relative to its breaks. Every `keep` output says it does not check that the assertion is correct. |
 | M15 | "Does not regress" only holds if existing tests and code are untouched and tests are independent | H&C §2.2–§2.3, §3 | **I** | Basis for the agent hook's read-only protection. dyetb also runs the new test once inside the full suite to catch interference (dyetb's own addition). |
-| M16 | Run the new test on the parent revision too: land / report / discard table | H&C §5.2, Table 3 | **D** | A strong candidate for after Step 4. `--base` support for `keep`. |
-| M17 | Real-time budget: results before the first human review (median 1.75 h, about 8 h target) | H&C §2.4 | **N/A** | An agent hook needs seconds to a minute. Measured in 4e. |
+| M16 | Run the new test on the parent revision too: land / report / discard table | H&C §5.2, Table 3 | **D** | A strong candidate for later: `--base` support for `keep`. |
+| M17 | Real-time budget: results before the first human review (median 1.75 h, about 8 h target) | H&C §2.4 | **N/A** | An agent hook needs seconds to a minute. |
 | M18 | Engineer acceptance: 73% of 191 reviewed tests; about 36% privacy-relevant; WhatsApp 56%, Messenger 90% (text says 89%) | ACH §4.2, Table 4 | — | For the README, with the context (Kotlin, Android, privacy concerns). |
 | M19 | Mutants made on the fly and discarded; LLM mutants are "bimodal" for equivalence; open problems | ACH §5.2, §8 | **I** (cache keyed on source hash) | |
 | M20 | Precision metric R@P with p = 0.8; JiTTest categories; Research Challenges 1–4 | H&C §3.5, §4–§6 | **N/A** | Research items. |
@@ -133,14 +111,14 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 | V6 | Not in the paper; dyetb's own skips | — | **I** (dyetb's own) | `@abstractmethod`, `@overload`, Protocol members, bodies that only `raise NotImplementedError`, and attribute dunders. Generators get an empty-generator variant. |
 | V7 | Descartes, a PITest extension, runs only the covering tests | §2.2 | **N/A** (Java) | The design carries over through engine requirement E2. |
 | V8 | Prevalence: 2,540 of 28,808 methods analysed (9%) in 21 Java projects; per project 1–46% | §4.1, Table 3 | — | The README must not present these as expected Python rates (§5 threat: Java only). |
-| V9 | Developers judged **30 of 101** sampled pseudo-tested methods (30%) worth more testing. The authors say zero is not a reasonable target. | §4.4, Table 4 | **I** (framing) | Audit line 2 is a list of hints, not a CI failure. See §6, item 2. |
+| V9 | Developers judged **30 of 101** sampled pseudo-tested methods (30%) worth more testing. The authors say zero is not a reasonable target. | §4.4, Table 4 | **I** (framing) | Audit line 2 is a list of hints, not a CI failure. |
 | V10 | Killed mutants inside pseudo-tested methods are mostly caught by a crash, not an assertion | §4.2.1 | **D** | A later report detail: "caught only by an error". |
-| V11 | Unit and integration tests treated alike | §5 | **I** | All tests count, as Part A already does (DEV-006). |
-| V12 | No runtime cost reported | — | — | dyetb measures its own (4e). |
+| V11 | Unit and integration tests treated alike | §5 | **I** | All tests count, as in dyetb's isolation instrument. |
+| V12 | No runtime cost reported | — | — | dyetb measures its own. |
 
 ---
 
-## 4. Where dyetb differs from the papers (seed of the README section)
+## 4. Where dyetb differs from the papers
 
 1. **Python only, local, one developer, no history.** Google's rules were tuned on Google code and feedback (TSE App. A). Meta's results are for Kotlin and Android with privacy concerns. VP's results are for Java.
 2. **No learned operator order** (G6, deferred). The pick is a seeded shuffle, as in SEIP and TSE §4.1.
@@ -150,7 +128,7 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 6. **One mutant per function in model mode**, not Meta's whole-class rewrite (M8).
 7. **The number of passing runs for "non-flaky" is dyetb's own.** Neither Meta paper gives one (M4).
 8. **The "only repeats what other tests catch" reason is dyetb's own wording.** In Meta's design this case cannot occur, because the targets are already only survivors (M3). In dyetb it is the outcome when a test catches only breaks the existing suite already catches.
-9. **`dyetb audit` is not a Google practice.** Google rejected whole-codebase scoring (G26). Audit lines 1, 3, 4 and 6 are dyetb's own. Line 2 is VP. Line 5 is the Part A instrument.
+9. **`dyetb audit` is not a Google practice.** Google rejected whole-codebase scoring (G26). Audit lines 1, 3, 4 and 6 are dyetb's own. Line 2 is VP. Line 5 is dyetb's isolation instrument.
 10. **Python body-replacement values and exclusions are adapted** from VP's Java table (V4–V6). The adaptations are marked as dyetb's own.
 11. **Mutation runs a copy of the repo with one break applied at a time**, not a temporary version-control state (TSE §2.3). The effect is the same.
 
@@ -161,40 +139,27 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 | Choice | dyetb's value | Why |
 |---|---|---|
 | Passing runs required by `keep` on the real code | **5 runs**, all must pass, each in a new process | Meta says only "consistently" (M4). Five is cheap for a single test. |
-| Flaky in `audit` | The result differs across **three** identical runs | The owner's definition (Step 3, line 4). |
+| Flaky in `audit` | The result differs across **three** identical runs | dyetb's own definition, used by audit line 4. |
 | Caught | A covering test that passed on the real code fails, errors or times out with the break applied. Import errors caused by the break count as caught, but are labelled. | Standard practice. TSE is silent on timeouts (G25). |
 | Per-break timeout | max(5 s, 10 × clean time of the tests being run) | Not in the papers. |
-| Kill matrix | Every covering test is run against every break, with no stop at the first failure | Needed for E3, `keep` and audit line 3. Simple and correct before fast. `check` may stop at the first failure later as a speed option. |
-| Audit sample sizes | Seeded and stated in the report | Owner: "sampled". |
+| Kill matrix | Every covering test is run against every break, with no stop at the first failure | Needed for E3, `keep` and audit line 3. `check` stops at the first test that notices a break, for speed; `check --all-tests` runs every covering test. |
+| Audit sample sizes | Seeded and stated in the report | The papers give no sample size. |
 
 ---
 
-## 6. Things the owner should know before Step 1 (no threshold is changed)
+## 6. Why dyetb has its own mutation engine
 
-1. **The 16-of-20 target is above Google's own figure for Python.**
-   - Google reports 82% useful over all languages, and **70.6% for Python**, the lowest of any language (TSE §5.4).
-   - 16 of 20 is 80%.
-   - Google reached its figures after years of rules tuned from more than 20,000 developers' feedback.
-   - dyetb starts with a first rule set and no feedback.
-   - The threshold stands as fixed. This is context for reading the result.
-2. **Pseudo-tested findings are mostly not worth a test, per their own authors.** Developers judged 30% of sampled ones worth acting on (V9). Audit line 2 will be presented as hints.
-3. **Equivalent breaks cannot be removed fully without a model.** Google prevents the common kinds with rules (TSE §3.2.2). Meta uses a judge (M9). Without a model, some survivors will be equivalent. dyetb labels them "may be equivalent".
-
----
-
-## 7. Engine decision
-
-**Requirements:** see SPEC §4.
+**Requirements:**
 - **E1:** breaks limited to given lines or functions.
 - **E2:** only the tests that reach the broken code are run.
 - **E3:** a record of which test caught which break.
 - **E4:** one new test run against chosen breaks.
 
-**Survey:** `docs/sources/engines.md`. Tools read in source and, where possible, run in Docker.
+**Survey:** each tool was read in source and, where possible, run in Docker.
 
 | Tool | E1 | E2 | E3 | E4 | Notes |
 |---|---|---|---|---|---|
-| mutmut 3.9.0 | partly (functions yes; lines can only be excluded) | yes, per function | **no**: `.meta` keeps only exit code and duration; tests run with `-x`; the source has a TODO for this | **no**: only a config hack that resets other results | Phase 0's "regenerates every run" is **wrong** for 3.9.0: unchanged files are skipped. The other two Phase 0 findings hold. |
+| mutmut 3.9.0 | partly (functions yes; lines can only be excluded) | yes, per function | **no**: `.meta` keeps only exit code and duration; tests run with `-x`; the source has a TODO for this | **no**: only a config hack that resets other results | Unchanged files are skipped between runs. |
 | cosmic-ray 8.9.0 | partly (lines) | no | no | yes, one mutant at a time | Rewrites the file on disk |
 | pytest-gremlins 1.15.0 | partly (files) | yes, per line | **no**: `killing_test` is always "unknown" | partly | Import hook, one subprocess per mutant |
 | poodle 1.4.0, mutation 0.6.0 | partly | no | no | partly | |
@@ -207,12 +172,12 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 - What dyetb takes from mutmut instead: nothing at run time. The operator list follows G7 and V4, not mutmut's.
 
 **The thin engine:**
-1. **Map.** One instrumented pytest run with per-test coverage contexts. This reuses the Part A instrument's coverage switching, run in trace mode with nothing blocked. It gives line → covering tests, each test's clean result and its duration.
+1. **Map.** One instrumented pytest run with per-test coverage contexts. It switches the coverage context per test, as dyetb's isolation instrument does in trace mode with nothing blocked. It gives line → covering tests, each test's clean result and its duration.
 2. **Breaks.** Python `ast` operators: G7's five, plus VP's body replacements for audit line 2. The arid filter (G10–G16) runs before generation. Each break is one node change, written back with `ast.unparse` of the changed function only, so the rest of the file keeps its text. Breaks that fail to compile are discarded (TSE §3.2.1).
 3. **Run.** For each break:
    - work on a private copy of the repo (never the subject's tracked files);
    - write the broken file;
-   - run the covering tests by node id in a new pytest process, with `PYTHONDONTWRITEBYTECODE=1` and a fresh `PYTHONPYCACHEPREFIX`, so stale bytecode can never mask a break;
+   - run the covering tests by node id in a process forked from one that has already imported pytest and the suite's libraries (`--no-fork`: a new pytest process per break), with `PYTHONDONTWRITEBYTECODE=1` and a fresh `PYTHONPYCACHEPREFIX`, so stale bytecode can never mask a break;
    - record each test's outcome (E3);
    - restore the file.
 4. **Keep.** Run the candidate test 5 times on the real code. Then run it alone against the survivors of the existing suite within the code it reaches (E4), using the same runner.
@@ -228,12 +193,4 @@ What dyetb implements from five papers, what it defers, and what does not apply 
 | In-process re-run | 0.035 |
 | mutmut | about 29 breaks per second (fork plus trampolines) |
 
-On real repos the cost is dominated by importing the project and its test setup. The fork server is the known speed-up and is **deferred** until the engine is correct. Real-repo speed is reported in Step 4e.
-
----
-
-## 8. Open after Step 0
-
-- SPEC V4-1 (engine): decided above, subject to the owner's go.
-- SPEC V4-2 (caps and filter rules): 7 × changed files (row G18); one per line (G4); rules per §1.2.
-- The model mode's provider, prompts and cost are fixed when Step 2 is built. Off by default.
+On real repos the cost is dominated by importing the project and its test setup. Forking from a parent that has already imported pytest is the known speed-up. dyetb now does this by default; `--no-fork` starts a new process for every break.

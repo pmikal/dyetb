@@ -1,6 +1,6 @@
-"""Explain verdict differences between two regression runs (D-074). For each report that differs:
+"""Explain verdict differences between two regression runs. For each report that differs:
 the exit code, and every break whose status differs, flagged KNOWN if it is one of p3's five lines
-that vary between runs of the same tool (D-072 item 7). Usage: PRE_DIR POST_DIR"""
+that vary between runs of the same tool. Usage: PRE_DIR POST_DIR"""
 import json, os, sys
 _src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "compare_verdicts.py")).read()
 exec(_src.split("pre, post = sys.argv")[0])     # verdicts() and key(), without running its main part

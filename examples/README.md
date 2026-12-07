@@ -1,6 +1,6 @@
 # Examples
 
-Five small Python apps, written from scratch by an AI coding agent (Claude, model `claude-sonnet-5-5`) for the study that dyetb came out of. Each folder's `PROMPT.txt` is the whole prompt the agent was given; the prompts ask for tests and say nothing else about testing. The code and tests are as the agent left them.
+Five small Python apps, written from scratch by an AI coding agent (Claude, model `claude-sonnet-5-5`) while dyetb was being developed. Each folder's `PROMPT.txt` is the whole prompt the agent was given; the prompts ask for tests and say nothing else about testing. The code and tests are as the agent left them.
 
 | folder | app |
 |---|---|

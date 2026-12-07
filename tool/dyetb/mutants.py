@@ -83,7 +83,7 @@ class Break:
 
 
 def _code_lines(text):
-    """Lines that hold code: not blank, not only a comment (D-050). A token that spans several
+    """Lines that hold code: not blank, not only a comment. A token that spans several
     lines (a long string) makes each of them a code line."""
     import io
     import tokenize
@@ -302,7 +302,7 @@ class FileModel:
         b = Break(file=self.rel, line=line, col=node.col_offset, end_line=node.end_lineno,
                   end_col=node.end_col_offset, operator=op, before=before, after=after,
                   func=self.enclosing_func(node), line_text=self.line_text(line))
-        # D-050: the line is part of the id, so two identical statements on different lines are two findings
+        # the line is part of the id, so two identical statements on different lines are two findings
         b.id = hashlib.sha1("|".join([b.file, str(line), b.func, op, _norm(b.line_text), _norm(before), after]).encode()).hexdigest()[:12]
         return b
 

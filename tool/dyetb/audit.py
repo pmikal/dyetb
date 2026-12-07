@@ -1,11 +1,11 @@
-"""`dyetb audit`: the whole suite, within a budget (SPEC v4 §7; D-035).
+"""`dyetb audit`: the whole suite, within a budget.
 
 Findings only, never a score: no percentage, ratio or grade appears in the report (Google found
 whole-codebase scoring not actionable: TSE §2, SEIP §2.2). Each of the six lines shows at most ten
 findings. Files are visited most recently changed first, so the code someone is working on is
 looked at first; the report says how far down that order the budget reached.
 
-Lines, in the owner's order:
+Lines, in this order:
  1. Code no test would notice breaking: Google-style breaks, one per line (TSE §4.1), on lines
     that reliable tests run.
  2. Code that only looks tested: a function's body replaced by a default value and nothing fails
@@ -13,9 +13,9 @@ Lines, in the owner's order:
  3. Tests that catch nothing, or only what another test catches, among the breaks tried in 1 and 2
     (every judging test is run on every break, so the record is complete).
  4. Flaky tests: the result changes across three identical runs (plus tests set aside during the
-    breaks, D-038).
+    breaks).
  5. Tests that need the outside world, and the lines that run only when the outside world is
-    reachable. The Part A instrument, unchanged.
+    reachable. The isolation instrument (dyetb_isolation), unchanged.
  6. Cost: the slowest tests and time spent sleeping.
 Zero setup: dyetb finds the test command (pytest with the repo's own configuration) and the code
 to measure by itself.
@@ -45,11 +45,11 @@ SKIP_TOP = {"tests", "test", "testing", "docs", "doc", "examples", "example", "s
 SKIP_FILES = {"setup.py", "conftest.py", "noxfile.py", "fabfile.py", "manage.py"}
 
 
-def parta_dir():
-    env = os.environ.get("DYETB_PARTA")
+def isolation_dir():
+    env = os.environ.get("DYETB_ISOLATION")
     if env:
         return env
-    # the in-process instrument ships next to the package, as dyetb_parta (a copy of the study's Part A instrument)
+    # the in-process instrument ships next to the package, as dyetb_isolation
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -100,7 +100,7 @@ def recency_order(root, files):
                 t = int(line[1:])
             elif line and line not in when:
                 when[line] = t
-        # paths from `root` (a subproject folder too, D-074 item 2): changed and untracked files
+        # paths from `root` (a subproject folder too): changed and untracked files
         dirty = subprocess.run(["git", "-C", root, "diff", "--relative", "--name-only", "HEAD"], stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True).stdout.splitlines()
         dirty += subprocess.run(["git", "-C", root, "ls-files", "--others", "--exclude-standard"], stdout=subprocess.PIPE,
@@ -159,7 +159,7 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
         from .workspace import config_groups
         groups = config_groups(root)
         print("dyetb could not run: found no Python code outside tests in %s%s" % (root, (
-            ".\n  It holds subprojects with their own pytest configuration (%s).\n"
+            ".\n  It holds subprojects, each its own pytest root (%s).\n"
             "  Fix: audit one subproject at a time, for example `dyetb audit %s`." % (", ".join(groups), groups[0]))
             if groups else ""), file=out)
         return 2
@@ -180,10 +180,10 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
         for rel in files:
             ws.add_import_root(package_root(ws.root, rel))
         groups = ws.config_groups()
-        if groups:   # D-074 item 2: the traced runs are one pytest process, which cannot apply several configurations
+        if groups:   # the traced runs are one pytest process, which cannot apply several configurations
             rep["pytest_configurations"] = groups
-            print("dyetb could not run: this folder holds subprojects with their own pytest configuration (%s).\n"
-                  "  dyetb audit runs the suite in one pytest process, which would apply none of them.\n"
+            print("dyetb could not run: this folder holds subprojects, each its own pytest root (%s).\n"
+                  "  dyetb audit runs the suite in one pytest process, which cannot run them each on their own.\n"
                   "  Fix: audit one subproject at a time, for example `dyetb audit %s`.\n\n%s"
                   % (", ".join(groups), groups[0], FOOTER), file=out)
             keep_note(ws, 2, rep)
@@ -202,7 +202,7 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
         pg.phase("timing the suite", "%d tests" % len(collected))
         t = time.perf_counter()
         stream = os.path.join(ws.tmp, "probe.stream")
-        # D-050: test files in a seeded random order, so the tests that finish in time are a fair
+        # test files in a seeded random order, so the tests that finish in time are a fair
         # sample of the suite; the estimate scales only the time after collection
         probe = ws.run_pytest(fresh=True, timeout=max(1.0, min(left(), PROBE_SHARE * budget_s)), stream=stream,
                               shuffle_files=_seed(root, sorted(collected))[:16])
@@ -255,19 +255,19 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
                 return unfinished("no test file imports the drawn source files")
         else:
             rep["sample"] = None
-        pa = os.path.join(ws.tmp, "parta")
+        pa = os.path.join(ws.tmp, "isolation")
         env = ws.env()
-        env["PYTHONPATH"] = parta_dir() + os.pathsep + env["PYTHONPATH"]
+        env["PYTHONPATH"] = isolation_dir() + os.pathsep + env["PYTHONPATH"]
         env["COVERAGE_CORE"] = "ctrace"   # per-test contexts need the C tracer (see plugin.py)
 
-        def parta(label, mode, runs):
-            cmd = [sys.executable, "-m", "dyetb_parta", "run", "--repo", ws.root, "--out", pa, "--label", label,
+        def isolate(label, mode, runs):
+            cmd = [sys.executable, "-m", "dyetb_isolation", "run", "--repo", ws.root, "--out", pa, "--label", label,
                    "--mode", mode, "--runs", str(runs), "--timeout", str(int(max(1, left())))]
             for s_ in sources:
                 cmd += ["--cov-source", s_]
             if pytest_args:
                 cmd += ["--"] + pytest_args
-            log = os.path.join(ws.logs, "parta-%s.log" % label)      # D-074 item 5: its whole output, kept
+            log = os.path.join(ws.logs, "isolation-%s.log" % label)      # its whole output, kept for diagnosis
             try:
                 p = subprocess.run(cmd, cwd=ws.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, timeout=max(1, left()))
@@ -281,33 +281,33 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
             if not os.path.exists(path):
                 if left() <= 1 or "Timeout" in p.stdout:
                     return None
-                raise RuntimeError("the Part A instrument did not run (%s mode, exit %s); its output is in %s"
+                raise RuntimeError("the isolation instrument did not run (%s mode, exit %s); its output is in %s"
                                    % (mode, p.returncode, log))
             with open(path) as fh:
                 return json.load(fh)
 
-        # Runs 1-3: three identical runs with the Part A instrument in trace mode (lines 4, 5, 6),
+        # Runs 1-3: three identical runs with the isolation instrument in trace mode (lines 4, 5, 6),
         # each with per-test coverage (the line map for 1-3).
-        pg.phase("three traced runs (Part A instrument)")
+        pg.phase("three traced runs (isolation instrument)")
         t = time.perf_counter()
-        trace = parta("allowed", "trace", TRACE_RUNS)
+        trace = isolate("allowed", "trace", TRACE_RUNS)
         tm["three_runs_s"] = round(time.perf_counter() - t, 2)
         if trace is None:
             return unfinished("the three traced runs")
         pg.phase("one run with the outside world unplugged")
         t = time.perf_counter()
-        block = parta("block", "block", 1)
+        block = isolate("block", "block", 1)
         tm["unplugged_run_s"] = round(time.perf_counter() - t, 2)
         if block is None:
             return unfinished("the unplugged run")
-        sys.path.insert(0, parta_dir())
-        from dyetb_parta.cli import compare
+        sys.path.insert(0, isolation_dir())
+        from dyetb_isolation.cli import compare
         cmpr = compare(os.path.join(pa, "allowed"), os.path.join(pa, "block"))
         tests = trace["tests"]
         stable = {n for n, x in tests.items() if x["outcomes"].count("passed") == TRACE_RUNS}
         flaky = {n: x["outcomes"] for n, x in tests.items() if x["result_changed"]}
 
-        # Line map: a test runs a line only if it ran it in all three runs (D-038).
+        # Line map: a test runs a line only if it ran it in all three runs, so a line a test reaches only sometimes is not judged by it.
         lines = None
         reached_any = set()    # tests that ran any measured line in any of the three runs
         for i in range(1, TRACE_RUNS + 1):
@@ -329,11 +329,11 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
                       - sum(dur.values()))
         timeout_for = lambda ts: max(5.0, 10.0 * (sum(dur.get(x, 0.0) for x in ts) + startup))
 
-        # Screening, as in check (D-042 item 8): every test that would judge a break is run three
+        # Screening, as in check: every test that would judge a break is run three
         # more times with dyetb's own runner; one that does not pass every time is set aside.
         pg.phase("screening for flaky tests")
         t = time.perf_counter()
-        set_aside, line_aside = {}, {}     # line_aside: D-075 item 2
+        set_aside, line_aside = {}, {}     # line_aside: (file, line) -> tests set aside while breaking that line
         # every test that ran the measured code in any run is screened, not only those that ran a
         # line in all three: a test whose coverage varies between runs is the likeliest to be flaky
         judges = sorted(t for t in reached_any if t in stable)
@@ -353,7 +353,7 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
         # Lines 1-3: breaks, file by file, most recently changed first.
         order = recency_order(root, files)
         rows, ext_rows, visited = [], [], 0
-        considered = set()   # (file, line): a break was tried, or no break exists for the line (D-050 item 10)
+        considered = set()   # (file, line): a break was tried, or no break exists for the line
         t = time.perf_counter()
         budget_out = False
         for rel in order:
@@ -383,10 +383,10 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
                         break
                     x = engine.run_break(ws, rel, m.apply(b), js, set_aside, timeout_for, stop_first=False, deadline=deadline,
                                          line_aside=line_aside, line_key=(rel, "def", fn.lineno))
-                    if x["status"] == engine.NOT_TRIED:     # D-074 item 4: cut short by the budget
+                    if x["status"] == engine.NOT_TRIED:     # cut short by the budget
                         budget_out = True
                         break
-                    for t_ in x.get("aside_here") or []:     # D-075: they run these lines of the function
+                    for t_ in x.get("aside_here") or []:     # set aside for every line of the function they run
                         for ln_ in body_lines:
                             if t_ in per.get(ln_, ()):
                                 line_aside.setdefault((rel, ln_), set()).add(t_)
@@ -399,7 +399,7 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
                                      "variants": [y["description"] for y in res],
                                      "status": "only looks tested" if all(y["status"] in ("survived", "unstable") for y in res)
                                      else "tested" if any(y["status"] == "caught" for y in res)
-                                     else "not judged",     # D-075 item 2: an unreliable test, or only set-aside ones
+                                     else "not judged",     # an unreliable test, or only set-aside ones
                                      "unstable": any(y["status"] == "unstable" for y in res),
                                      "tests": len(js)})
             # line 1: one break per reached line
@@ -421,11 +421,11 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
                     continue
                 x = engine.run_break(ws, rel, m.apply(b), js, set_aside, timeout_for, stop_first=False, deadline=deadline,
                                      line_aside=line_aside, line_key=(rel, node.lineno))
-                if x["status"] == engine.NOT_TRIED:     # D-074 item 4: cut short by the budget
+                if x["status"] == engine.NOT_TRIED:     # cut short by the budget
                     budget_out = True
                     break
                 rows.append({**b.to_dict(), "description": b.describe(), **x})
-                if x["status"] != engine.UNRELIABLE:      # D-075 item 2: not judged, so not "tried" for item 3
+                if x["status"] != engine.UNRELIABLE:      # not judged, so not "tried" for line 3
                     considered.add((rel, ln))
             visited += 1
         tm["breaking_s"] = round(time.perf_counter() - t, 2)
@@ -442,7 +442,7 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
                 ran.setdefault(tname, set()).add(x["id"])
                 if x["status"] == "caught" and o in engine.CAUGHT:
                     caught.setdefault(tname, set()).add(x["id"])
-        # D-050 item 10: a test is judged only if every line it runs was tried (or has no break);
+        # a test is judged only if every line it runs was tried (or has no break);
         # otherwise a break on a line not tried might be one only it catches
         runs_lines = {}
         for rel, per_ in lines.items():
@@ -497,7 +497,7 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
             "lines_tried": len({(x["file"], x["line"]) for x in rows if x["operator"] != "EXT"}),
         })
         code = 0
-        if not any(x["status"] in JUDGED for x in rows):    # D-074 item 1: never a pass when nothing was judged
+        if not any(x["status"] in JUDGED for x in rows):    # never a pass when nothing was judged
             code = BUDGET if budget_out or time.perf_counter() >= deadline else NOTHING_JUDGED
             rep["nothing_judged"] = ("the budget ran out before the first break" if code == BUDGET
                                      else "no line the tests run has a break a passing test can judge")
@@ -508,7 +508,7 @@ def run_audit(root, budget_s=600.0, json_path=None, out=None, progress_stream=No
             print(note, file=out)
         _write(json_path, rep)
         return code
-    except Exception as e:     # D-074 item 5
+    except Exception as e:     # keep the logs and note the crash before re-raising
         note_crash(ws, e)
         raise
     finally:
@@ -531,7 +531,7 @@ OP_RANK = {"ROR": 0, "LCR": 1, "UOI": 2, "AOR": 3, "SBR": 4}
 
 
 def _telling(x):
-    """Which changes say most about a function (D-050 item 11): a flipped condition or connector
+    """Which changes say most about a function: a flipped condition or connector
     first, then arithmetic, then a removed statement (a removed raise or assignment before others)."""
     sbr = 0 if x["operator"] != "SBR" else (0 if x["before"].lstrip().startswith(("raise", "if ", "for ", "while ")) else
                                             1 if "=" in x["before"].split("(")[0] else 2)
@@ -576,12 +576,12 @@ def _print(r, p):
         p("  %d of these tests run the code audited and passed in every run; only they judge the breaks" % r["judging_tests"])
     p("  breaks were tried on %s" % n_(r.get("lines_tried", 0), "line"))
     if r.get("nothing_judged"):
-        p("  No break was tried (%s), so items 1 to 3 measured nothing. This is not a pass (exit %d)."
+        p("  No break was tried (%s), so lines 1 to 3 above measured nothing. This is not a pass (exit %d)."
           % (r["nothing_judged"], r["exit"]))
     p("")
 
     def more(items, fmt="   ... %d more in the JSON report"):
-        """D-074 item 7: a list cut by the display cap says how many it hid."""
+        """A list cut by the display cap says how many it hid."""
         if len(items) > MAX_SHOWN:
             p(fmt % (len(items) - MAX_SHOWN))
 
@@ -602,7 +602,7 @@ def _print(r, p):
     if len(g1) > MAX_SHOWN:
         p("   ... %d more functions in the JSON report" % (len(g1) - MAX_SHOWN))
     nju = r.get("not_judged_unreliable") or []
-    if nju:     # D-075 item 2: never under "no test noticed"
+    if nju:     # never under "no test noticed": an unreliable test proves nothing
         p("   Not judged, a test that runs the line is unreliable (it caught the break, then failed on unchanged code):")
         for x in nju[:MAX_SHOWN]:
             ts = x.get("unreliable_tests") or []

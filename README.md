@@ -6,7 +6,7 @@ Your tests pass. Your coverage is green. But would your tests notice if the code
 
 dyetb finds out. It takes the lines your commit changed, breaks each one on purpose, and runs the tests that reach it. If every test still passes, it tells you: this line is unguarded, here is the break, here are the tests that missed it.
 
-A real report, from one of the small apps an AI coding agent wrote, with its tests, for our study: a scheduled job that emails a reminder to users whose subscription expires in 7 days. The app has no commit history, so `--all` treats every line as changed. Trimmed to one finding:
+A real report, from one of the small apps an AI coding agent wrote, with its tests, while dyetb was being developed: a scheduled job that emails a reminder to users whose subscription expires in 7 days. The app has no commit history, so `--all` treats every line as changed. Trimmed to one finding:
 
 ```
 $ dyetb check --all

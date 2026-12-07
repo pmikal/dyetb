@@ -2,7 +2,7 @@
 
   python services.py peer        # in the peer container (non-loopback host "dyetb-peer")
   python services.py local       # in the test container, as the same user as pytest
-  python services.py local-root  # in the test container, as root (owner not visible to pytest)
+  python services.py local-root  # in the test container, as root (its user not visible to pytest)
 """
 import http.server
 import os

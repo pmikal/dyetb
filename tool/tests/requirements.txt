@@ -1,4 +1,4 @@
-# Part A instrument (same pins as parta/requirements.txt)
+# isolation instrument (dyetb_isolation)
 pytest==8.4.2
 coverage==7.10.7
 iniconfig==2.3.1
@@ -13,10 +13,10 @@ itsdangerous==2.2.0
 Jinja2==3.1.6
 MarkupSafe==3.0.4
 Werkzeug==3.1.9
-# dyetb tool and the Step 1 cross-check (D-035)
+# dyetb tool and the mutmut cross-check
 mutmut==3.9.0
-# fixture database drivers, same pins as parta/requirements.txt (Step 3 audit fixture check)
+# fixture database drivers (audit fixture check)
 redis==6.4.0
 psycopg2-binary==2.9.10
-# progress-bar filter case (D-050 item 5); tqdm has no dependencies
+# progress-bar filter case; tqdm has no dependencies
 tqdm==4.67.1

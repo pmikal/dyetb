@@ -1,4 +1,4 @@
-"""Code not worth breaking: the filter, in one place (SPEC v4 §5 item 4).
+"""Code not worth breaking: the filter, in one place.
 
 Google calls such code *arid*: breaking it gives mutants that are equivalent, or that a test
 could catch but nobody would want that test (TSE §2, §3; SEIP §4). The rule for compound
@@ -41,7 +41,7 @@ RULES = {r.id: r for r in [
     Rule("monitoring", "Metric updates (statsd, prometheus-style counters)", "TSE App. A.1.3", "unproductive", False),
     Rule("lowlevel", "Low-level file-system calls (os.*, shutil.*) used as statements", "TSE App. A.1.14 (names Python's os and shutil)", "unproductive", False),
     Rule("stream", "Stream flush() and close() used as statements", "TSE App. A.1.15", "unproductive", False),
-    Rule("progress", "Progress-bar calls used as statements (bar.update() and the like), only when the object is traced to a tqdm call or a known equivalent in the same file, never by its name", "dyetb (owner, D-050; same class as logging, TSE §3.2.3)", "unproductive", False),
+    Rule("progress", "Progress-bar calls used as statements (bar.update() and the like), only when the object is traced to a tqdm call or a known equivalent in the same file, never by its name", "dyetb (same class as logging, TSE §3.2.3)", "unproductive", False),
     Rule("main-guard", "The `if __name__ == '__main__':` block", "TSE App. A.4.1; SEIP App. A.2.5", "unproductive", True),
     Rule("version-check", "sys.version_info checks", "TSE App. A.4.3", "unproductive", True),
     Rule("not-implemented", "raise NotImplementedError / raise AssertionError", "TSE App. A.4.2", "unproductive", True),
@@ -49,7 +49,7 @@ RULES = {r.id: r for r in [
     Rule("imports", "Import statements are never removed", "SEIP App. A.1", "uncompilable", True),
     Rule("return", "Return statements are never removed (their values may be broken)", "SEIP App. A.1; TSE App. A.1.12", "unproductive", True),
     Rule("docstring", "Docstrings and other bare string statements", "dyetb (messages and text)", "equivalent", True),
-    Rule("text", "Text: f-strings and string building", "dyetb (owner: messages and other text)", "unproductive", False),
+    Rule("text", "Text: f-strings and string building", "dyetb (messages and other text)", "unproductive", False),
     Rule("exception-message", "The arguments of an exception being raised (its message)", "SEIP App. A.2 (Java: exception messages are rarely asserted on)", "unproductive", False),
     Rule("default-args", "Default argument values", "SEIP App. A.2.5", "unproductive", False),
     Rule("annotations", "Type annotations and decorators", "SEIP App. A.2 (type hints); dyetb (decorators)", "equivalent", False),
@@ -197,7 +197,7 @@ def _cached_lookup(s):
             and ast.unparse(b.value.value) == cont and ast.unparse(b.value.slice) == key)
 
 
-# ---- progress bars (D-050) ---------------------------------------------------------------
+# ---- progress bars ---------------------------------------------------------------------
 # A statement like `bar.update()` is not worth a test, in the same way as a logging call, but
 # only when `bar` can be traced, inside the same file, to a call of a known progress-bar
 # constructor: assigned from it, bound by `with ... as bar`, or passed as an argument at every
@@ -391,6 +391,6 @@ class _Progress:
 
 
 def progress_statements(tree):
-    """Statements that only move a traced progress bar (D-050)."""
+    """Statements that only move a traced progress bar."""
     pa = _Progress(tree)
     return {s for s in ast.walk(tree) if isinstance(s, ast.Expr) and pa.stmt_is_progress(s)}

@@ -1,1 +1,1 @@
-"""Small app used as the Part A instrument fixture. Not a real project."""
+"""Small app used as the isolation instrument fixture. Not a real project."""

@@ -1,4 +1,4 @@
-"""'system' as a word in the file name only: not a label (file names count only for integration and e2e, D-029)."""
+"""'system' as a word in the file name only: not a label (file names count only for integration and e2e)."""
 from fixture_app import proc
 
 

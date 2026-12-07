@@ -5,6 +5,8 @@
 First public preview.
 
 - `dyetb check`: breaks the lines a commit changed, one break per line, and reports where no test noticed. The main command.
+  - Monorepos: each subproject is collected and run in a pytest process of its own.
+  - A test file that imports the changed code but is not collected is named, with the reason. If it failed to collect, the lines it may reach are "not judged", never "no test noticed".
 - `dyetb keep` (experimental): keeps a new test only if it catches a break that no existing test catches.
 - `dyetb audit` (experimental): a findings-only report on the whole suite.
 - `dyetb hook` (experimental) and `dyetb protect`: coding-agent integration.

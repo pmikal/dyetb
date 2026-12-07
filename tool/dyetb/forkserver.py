@@ -1,4 +1,4 @@
-"""Fork server: start each break's test run from an already-loaded process (D-037).
+"""Fork server: start each break's test run from an already-loaded process, so each run skips the cost of importing pytest and the suite's dependencies.
 
 The server runs inside the private copy (cwd = copy root, same environment as a normal run).
 At start it imports pytest and the third-party modules the suite loaded in the map run, but

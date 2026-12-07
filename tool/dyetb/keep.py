@@ -4,7 +4,7 @@ existing test catches (Meta's practice; IMPLEMENTATION_NOTES §2).
 Gates, in order (ACH §1, Fig. 1; H&C §2.5):
  1. it is collected                          (ACH assurance 1, "Buildable")
  2. it passes 5 times on the real code      (assurance 2, "Valid regression test": "pass and do
-                                             so consistently"; 5 is dyetb's own number, D-035)
+                                             so consistently"; 5 is dyetb's own number)
  3. it catches at least one break that the existing tests let survive
                                             (assurance 3, "Hardening"; candidate targets are the
                                              survivors of the existing suite, ACH §1)
@@ -37,8 +37,8 @@ from .gitdiff import is_test_path
 from .mutants import FileModel
 from .workspace import Workspace, keep_note, note_crash
 
-PASS_RUNS = 5          # D-035
-SCREEN_RUNS = 3        # D-037: existing tests that fail or change result are set aside
+PASS_RUNS = 5          # passes needed on the real code
+SCREEN_RUNS = 3        # existing tests that fail or change result are set aside
 KEEP_NOTE = ("A kept test passes on the current code and would notice at least one change that no "
              "existing test notices. dyetb did not check that its assertions are right; a person should.")
 
@@ -60,10 +60,10 @@ def run_keep(root, test_path, budget_s=300.0, json_path=None, out=None, max_brea
              use_fork=True, runs=PASS_RUNS):
     out = out or sys.stdout
     t0 = time.perf_counter()
-    deadline = t0 + budget_s     # D-074 item 4 (defects 10, 17): the budget bounds every step, not only the breaks
+    deadline = t0 + budget_s     # the budget bounds every step, not only the breaks
     left = lambda: deadline - time.perf_counter()
     root = os.path.abspath(root)
-    # the test file may be named from the current folder or from --path (D-074 item 2)
+    # the test file may be named from the current folder or from --path
     if not os.path.exists(os.path.abspath(test_path)) and os.path.exists(os.path.join(root, test_path)):
         test_path = os.path.join(root, test_path)
     rel_test = os.path.relpath(os.path.abspath(test_path), root)
@@ -147,7 +147,7 @@ def run_keep(root, test_path, budget_s=300.0, json_path=None, out=None, max_brea
         existing_map = build_map(ws, sorted(reached), timeout=max(0.5, left()))
         if existing_map.run.timed_out:
             return out_of_budget("the coverage run of the existing tests (the whole suite)")
-        # D-075 item 1 (option A), as in check: tests of the files whose import at collection runs a
+        # as in check: tests of the files whose import at collection runs a
         # line that a test runs judge it too
         graph = ImportGraph(ws.root, sorted({"" if os.path.relpath(p, ws.root) == "." else os.path.relpath(p, ws.root).replace(os.sep, "/")
                                              for p in ws.import_roots}))
@@ -212,7 +212,7 @@ def run_keep(root, test_path, budget_s=300.0, json_path=None, out=None, max_brea
         breaks.sort(key=lambda b: hashlib.sha256(b.id.encode()).hexdigest())
         order = lambda ts, cm: sorted(ts, key=lambda t: (cm.clean.get(t, {}).get("duration", 0.0), t))
 
-        rows, not_tried, line_aside = [], 0, {}     # line_aside: D-075 item 2
+        rows, not_tried, line_aside = [], 0, {}     # line_aside: (file, statement line) -> tests set aside while judging a break there
         for b in breaks:
             if time.perf_counter() >= deadline:
                 not_tried += 1
@@ -224,7 +224,7 @@ def run_keep(root, test_path, budget_s=300.0, json_path=None, out=None, max_brea
                 not_tried += 1
         rep["breaks_tried"] = len(rows)
         rep["breaks_not_tried"] = not_tried
-        unreliable = [x for x in rows if x["existing_unreliable"]]      # D-075 item 2: existing side not judged
+        unreliable = [x for x in rows if x["existing_unreliable"]]      # existing side not judged
         rows_j = [x for x in rows if not x["existing_unreliable"]]
         unique = [x for x in rows_j if x["new_test_catches"] and not x["existing_catch"]]
         repeats = [x for x in rows_j if x["new_test_catches"] and x["existing_catch"]]
@@ -238,7 +238,7 @@ def run_keep(root, test_path, budget_s=300.0, json_path=None, out=None, max_brea
         if early is not None:
             reason = early.pop("reason")
             return finish("rejected", reason, 1, **early)
-        if not rows:     # D-074 item 1: no break was tried, so nothing was judged; never "catches nothing"
+        if not rows:     # no break was tried, so nothing was judged; never "catches nothing"
             if not_tried:
                 return finish("not judged", "the budget ran out before any break was tried (0 of %d possible), "
                               "so dyetb measured nothing. Give more time with --budget." % rep["breaks_possible"], BUDGET)
@@ -247,13 +247,13 @@ def run_keep(root, test_path, budget_s=300.0, json_path=None, out=None, max_brea
         if unique:
             return finish("kept", "catches %d break%s that no existing test catches" % (len(unique), "" if len(unique) == 1 else "s"), 0)
         open_ = [x for x in unreliable if x["new_test_catches"]]
-        if open_:        # D-075 item 2: one of these might be a break only this test catches
+        if open_:        # one of these might be a break only this test catches
             return finish("not judged", "it caught no break that no existing test catches among those judged, but it "
                           "catches %s that an existing test runs and that test was set aside as unreliable while "
                           "judging %s, so whether an existing test catches %s is not judged"
                           % (n_(len(open_), "break"), "it" if len(open_) == 1 else "them", "it" if len(open_) == 1 else "them"),
                           NOTHING_JUDGED)
-        if not_tried:    # D-074 item 4: a break not tried might be the one only this test catches
+        if not_tried:    # a break not tried might be the one only this test catches
             return finish("not judged", "the budget ran out after %d of %d breaks; it caught no break that no existing "
                           "test catches among those, and %d were not tried. Give more time with --budget."
                           % (len(rows), len(rows) + not_tried, not_tried), BUDGET)
@@ -261,7 +261,7 @@ def run_keep(root, test_path, budget_s=300.0, json_path=None, out=None, max_brea
             return finish("rejected", "adds no new catching power: every break it catches, an existing test already catches", 1,
                           advice="This is advice: the test passes and you may still keep it, but it adds no new catching power.")
         return finish("rejected", "catches nothing: it notices none of the breaks tried in the code it runs", 1)
-    except Exception as e:     # D-074 item 5
+    except Exception as e:     # an internal error keeps the logs and says where
         note_crash(ws, e)
         raise
     finally:
@@ -269,7 +269,7 @@ def run_keep(root, test_path, budget_s=300.0, json_path=None, out=None, max_brea
 
 
 class _Budget(Exception):
-    """The budget cut a run short (D-074 item 4)."""
+    """The budget cut a run short."""
 
 
 def _one_break(ws, b, models, existing_map, new_map, new_tests, judges, set_aside, early, order, run, line_aside=None):
@@ -287,14 +287,14 @@ def _one_break(ws, b, models, existing_map, new_map, new_tests, judges, set_asid
                           or any(rn.tests.get(t, {}).get("outcome") in CAUGHT for t in new_tests))
         ex_caught, ex_by, aside_here, rounds = False, [], [], 0
         while ex:
-            if rounds >= MAX_ASIDE_ROUNDS:      # D-075 item 2: capped, the existing side is not judged
+            if rounds >= MAX_ASIDE_ROUNDS:      # capped, the existing side is not judged
                 break
             re_ = run(ex, per_break_timeout(ex, existing_map), stop_first=True, ordered=True)
             ex_by = sorted(t for t in ex if re_.tests.get(t, {}).get("outcome") in CAUGHT)
-            ex_caught = bool(ex_by) or re_.timed_out or re_.crashed or bool(re_.missing)   # defect 22: as engine.judge
+            ex_caught = bool(ex_by) or re_.timed_out or re_.crashed or bool(re_.missing)   # as engine.judge: a timeout, crash or uncollected test counts as a catch
             if not ex_caught:
                 break
-            # D-038: the catching test must pass on unchanged code, and catch the break again
+            # the catching test must pass on unchanged code, and catch the break again
             chk = ex_by[:1] or ex
             flaky = _fails_clean(ws, b.file, chk, existing_map, run)
             if flaky:
@@ -309,11 +309,11 @@ def _one_break(ws, b, models, existing_map, new_map, new_tests, judges, set_asid
             if not (r2.timed_out or r2.crashed or r2.missing or any(r2.tests.get(t, {}).get("outcome") in CAUGHT for t in chk)):
                 ex_caught, ex_by = False, ["<unstable>"]
             break
-        if new_caught and not ex_caught:   # a unique catch must repeat too (D-038)
+        if new_caught and not ex_caught:   # a unique catch must repeat too
             r3 = run(new_tests, per_break_timeout(new_tests, new_map), ordered=True)
             new_caught = (r3.timed_out or r3.crashed or bool(r3.missing)
                           or any(r3.tests.get(t, {}).get("outcome") in CAUGHT for t in new_tests))
-    # D-075 item 2: no existing test caught it after one that runs the line was set aside while judging
+    # no existing test caught it after one that runs the line was set aside while judging
     # it: whether an existing test catches it is not judged
     # (tests set aside while judging another break of the same line count too: a line has several breaks)
     line_aside = {} if line_aside is None else line_aside

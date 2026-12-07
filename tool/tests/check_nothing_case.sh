@@ -1,5 +1,5 @@
 #!/bin/sh
-# D-074 item 1 (defect 14): with no break tried, check, keep and audit never print a pass and never exit 0.
+# With no break tried, check, keep and audit never print a pass and never exit 0.
 # Runs inside dyetb-tool:1 with the tool on PYTHONPATH. Usage: check_nothing_case.sh OUTDIR
 O="$1"; mkdir -p "$O"; fail=0
 cp -r /h/nothing_case /tmp/nc && cd /tmp/nc
