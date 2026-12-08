@@ -1,7 +1,7 @@
 #!/bin/sh
 # dyetb regression set: check fixture, flaky case, widen case, progress case, p3 six times, mutmut cross-check,
 # the monorepo case, the kept-logs/budget-cut/display-cap cases, the nothing-judged case, the order case,
-# the warm case (fixture and example p4), the collection, config and new-file cases, keep fixture, audit fixture, and the five example apps.
+# the warm case (fixture and example p4), the collection, config, agent and new-file cases, keep fixture, audit fixture, and the five example apps.
 # Usage (from the repo root): tool/tests/regress.sh [OUT]   (default regress-out)
 set -u
 OUT=${1:-regress-out}
@@ -49,6 +49,8 @@ mkdir -p $OUT/collection-case
 $RUN dyetb-tool:1 sh /h/check_collection_case.sh /out/collection-case > $OUT/collection-case/check.txt 2>&1 || true
 mkdir -p $OUT/config-case
 $RUN dyetb-tool:1 sh /h/check_config_case.sh /out/config-case > $OUT/config-case/check.txt 2>&1 || true
+mkdir -p $OUT/agent-case
+$RUN -v "$PWD/examples":/e:ro -v "$PWD/action":/action:ro dyetb-tool:1 python /h/check_agent_case.py /out/agent-case > $OUT/agent-case/check.txt 2>&1 || true
 mkdir -p $OUT/newfile-case
 $RUN -v "$T/fixture":/fixture:ro dyetb-tool:1 sh /h/check_newfile_case.sh /out/newfile-case > $OUT/newfile-case/check.txt 2>&1 || true
 TOOL=$TOOL sh tool/tests/audit_fixture_env.sh "$OUT/audit-fixture" > "$OUT/audit-fixture.log" 2>&1 || true

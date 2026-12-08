@@ -32,9 +32,21 @@ def main(argv=None):
     c.add_argument("--cache-dir", help="where to keep the map and screening cache (default: .dyetb/cache)")
     c.add_argument("--no-cache", action="store_true", help="do not read or write the cache")
     c.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+    c.add_argument("--tasks", dest="tasks_dir", metavar="DIR",
+                   help="agent mode: write one task per finding (DIR/<id>.md and .json) for `dyetb verify`")
     c.add_argument("--x-lazy-screen", action="store_true", help=argparse.SUPPRESS)       # experimental, off by default
     c.add_argument("--x-ordered-widen", action="store_true", help=argparse.SUPPRESS)     # experimental, off by default
     c.add_argument("--x-no-cross-commit", action="store_true", help=argparse.SUPPRESS)   # no cross-commit cache: map changed files only
+
+    v = sub.add_parser("verify", help="does a new test catch a finding's break? (agent mode; see dyetb check --tasks)")
+    v.add_argument("finding_id", nargs="?")
+    v.add_argument("test_file", nargs="?")
+    v.add_argument("--all", dest="all_dir", metavar="DIR", nargs="?", const="",
+                   help="verify every task in DIR (default: the --tasks folder) whose suggested test file exists")
+    v.add_argument("--tasks", dest="tasks_dir", default=".dyetb/tasks", help="the task folder (default: .dyetb/tasks)")
+    v.add_argument("--path", default=".", help="repo root (default: current directory)")
+    v.add_argument("--budget", type=parse_duration, default=parse_duration("2m"), help="hard budget per task (default 2m)")
+    v.add_argument("--json", dest="json_path")
 
     w = sub.add_parser("warm", help="fill the cache for later checks: map and screen every test, break nothing")
     w.add_argument("path", nargs="?", default=".")
@@ -102,7 +114,19 @@ def _dispatch(a):
         return run_check(a.path, base=a.base, all_lines=a.all, budget_s=a.budget, json_path=a.json_path,
                          use_fork=not a.no_fork, stop_first=not a.all_tests, full=a.full,
                          cache_dir=a.cache_dir, use_cache=not a.no_cache, coverage_data=a.coverage_data,
-                         quiet=a.quiet, lazy_screen=a.x_lazy_screen, cross_commit=not a.x_no_cross_commit, ordered_widen=a.x_ordered_widen)
+                         quiet=a.quiet, lazy_screen=a.x_lazy_screen, cross_commit=not a.x_no_cross_commit, ordered_widen=a.x_ordered_widen,
+                         tasks_dir=a.tasks_dir)
+    if a.cmd == "verify":
+        from .verify import run_verify
+        if a.all_dir is not None:
+            if a.finding_id or a.test_file:
+                print("dyetb could not run: use either --all DIR or FINDING_ID TEST_FILE", file=sys.stderr)
+                return 2
+            return run_verify(a.path, tasks_dir=a.all_dir or a.tasks_dir, budget_s=a.budget, json_path=a.json_path, all_=True)
+        if not (a.finding_id and a.test_file):
+            print("dyetb could not run: dyetb verify FINDING_ID TEST_FILE (or --all DIR)", file=sys.stderr)
+            return 2
+        return run_verify(a.path, a.finding_id, a.test_file, tasks_dir=a.tasks_dir, budget_s=a.budget, json_path=a.json_path)
     if a.cmd == "warm":
         from .check import run_check
         return run_check(a.path, budget_s=a.budget, json_path=a.json_path, cache_dir=a.cache_dir, quiet=a.quiet, warm=True)

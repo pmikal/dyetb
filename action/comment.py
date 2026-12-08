@@ -116,6 +116,16 @@ def render():
                      "dyetb reads the reactions on its next run here; 👎 hides that finding.")
         else:
             L.append("A finding that is not useful can be hidden: `dyetb mark <id> not-useful`, then commit `.dyetb/marks.jsonl`.")
+        tasks = [x for x in findings if x.get("task")]
+        if tasks:
+            L += ["", "**Tasks for your agent.** Each one says what test to write and how to check it with `dyetb verify`. "
+                  "Copy one into your coding agent, or run `dyetb check --tasks .dyetb/tasks` to get them as files."]
+            for x in tasks[:20]:
+                L += ["", "<details><summary>Task for <code>%s</code>: %s</summary>" % (x["id"], esc(where(x["file"], x["line"]).strip("`"))),
+                      "", x["task"].rstrip("\n"), "", "</details>"]
+            if len(tasks) > 20:
+                L.append("")
+                L.append("%d more tasks are in the JSON report (job artifact)." % (len(tasks) - 20))
 
     if unrel:
         L += ["", "**Not judged: a test that runs this line is unreliable** (%d)" % len(unrel)]

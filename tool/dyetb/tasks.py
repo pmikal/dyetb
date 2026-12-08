@@ -1,0 +1,151 @@
+"""Agent mode: one task per finding, for a coding agent (or a person) to write the missing test.
+
+`dyetb check --tasks DIR` writes, for each finding, DIR/<id>.md and DIR/<id>.json (the same task,
+for a program), and DIR/index.json. `dyetb verify` reads the JSON copy. dyetb calls no model.
+
+A task holds everything `dyetb verify` needs to apply the break again: the file, the span, the
+text before and after, and a hash of the file as it was when the task was written. If the file has
+changed since, verify refuses: the break could land on different code.
+"""
+import difflib
+import hashlib
+import json
+import os
+import shlex
+
+FORMAT = 1
+GOAL = ("Write a test that passes on the current code and fails with this diff applied. "
+        "Add a new test, do not edit existing tests or source.")
+DEFAULT_DIR = ".dyetb/tasks"
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def offsets(raw, line, col, end_line, end_col):
+    """Byte offsets in `raw` of an ast span (1-based lines, UTF-8 byte columns)."""
+    starts = [0]
+    for ln in raw.split(b"\n")[:-1]:
+        starts.append(starts[-1] + len(ln) + 1)
+    return starts[line - 1] + col, starts[end_line - 1] + end_col
+
+
+def apply(raw, task):
+    """The file's bytes with the task's break applied. ValueError if the span no longer holds `before`."""
+    b = task["break"]
+    a, e = offsets(raw, b["line"], b["col"], b["end_line"], b["end_col"])
+    if raw[a:e].decode("utf-8", "replace") != b["before"]:
+        raise ValueError("the code at %s:%d is no longer `%s`" % (task["file"], b["line"], b["before"]))
+    return raw[:a] + b["after"].encode("utf-8") + raw[e:]
+
+
+def diff(rel, raw, broken):
+    return "".join(difflib.unified_diff(raw.decode("utf-8", "replace").splitlines(True),
+                                        broken.decode("utf-8", "replace").splitlines(True),
+                                        "a/" + rel, "b/" + rel, n=3))
+
+
+def suggested_test(finding, passed):
+    """A new test file next to the first test that ran the line (its folder), named after the finding."""
+    d = os.path.dirname(passed[0].split("::", 1)[0]) if passed else "tests"
+    return (d + "/" if d else "") + "test_dyetb_%s.py" % finding["id"]
+
+
+def verify_command(fid, test, tasks_dir, path_arg):
+    cmd = ["dyetb", "verify", fid, test]
+    if tasks_dir != DEFAULT_DIR:
+        cmd += ["--tasks", tasks_dir]
+    if path_arg not in ("", "."):
+        cmd += ["--path", path_arg]
+    return " ".join(shlex.quote(c) for c in cmd)
+
+
+def build(finding, root, tasks_dir=DEFAULT_DIR, path_arg=".", base=None):
+    """The task for one finding (a dict; see FORMAT)."""
+    rel = finding["file"]
+    with open(os.path.join(root, rel), "rb") as fh:
+        raw = fh.read()
+    brk = {k: finding[k] for k in ("line", "col", "end_line", "end_col", "before", "after", "operator")}
+    task = {"format": FORMAT, "id": finding["id"], "file": rel, "line": finding["line"], "func": finding.get("func", ""),
+            "description": finding.get("description", ""), "status": finding.get("status"), "break": brk,
+            "file_sha256": sha(raw), "base": base}
+    broken = apply(raw, task)
+    passed = sorted(t for t, o in (finding.get("results") or {}).items() if o == "passed")
+    task["diff"] = diff(rel, raw, broken)
+    task["tests_that_ran_and_passed"] = passed[:3]
+    task["tests_that_ran_and_passed_total"] = len(passed)
+    task["goal"] = GOAL
+    task["suggested_test_file"] = suggested_test(finding, passed)
+    task["verify"] = verify_command(finding["id"], task["suggested_test_file"], tasks_dir, path_arg)
+    task["tasks_dir"] = tasks_dir
+    return task
+
+
+def markdown(task, setup=None):
+    """The task as text an agent can be handed. setup: an extra first step (the PR comment's
+    "write the task files first"), or None."""
+    L = ["# dyetb task %s: no test noticed a break at %s:%d" % (task["id"], task["file"], task["line"]), "",
+         "- Finding: `%s`" % task["id"],
+         "- File: `%s`, line %d%s" % (task["file"], task["line"], ", in `%s()`" % task["func"] if task.get("func") else ""),
+         "- Break: %s%s" % (task["description"], " (unstable: only some runs noticed it)" if task.get("status") == "unstable" else ""),
+         "", "## The break", "", "```diff", task["diff"].rstrip("\n"), "```", "",
+         "## Tests that ran this line and still passed", ""]
+    ts = task["tests_that_ran_and_passed"]
+    L += ["- `%s`" % t for t in ts] or ["- (none passed)"]
+    more = task.get("tests_that_ran_and_passed_total", len(ts)) - len(ts)
+    if more > 0:
+        L.append("- and %d more" % more)
+    L += ["", "## Goal", "", task["goal"], "",
+          "Put the new test in `%s` (or another new file; then change the path in the command below)."
+          % task["suggested_test_file"], "", "## Verify", ""]
+    if setup:
+        L += [setup, ""]
+    L += ["```", task["verify"], "```", "",
+          "It runs the test twice on the current code and twice with the break applied, in a private copy.",
+          "Exit 0 and \"verified\" means done. Otherwise it says which half failed."]
+    return "\n".join(L) + "\n"
+
+
+def write(tasks_dir, tasks):
+    """Write DIR/<id>.md, DIR/<id>.json and DIR/index.json. Task files from an earlier run that
+    index.json listed and this run does not have are removed; nothing else in DIR is touched."""
+    os.makedirs(tasks_dir, exist_ok=True)
+    idx = os.path.join(tasks_dir, "index.json")
+    old = []
+    if os.path.exists(idx):
+        try:
+            with open(idx) as fh:
+                old = json.load(fh).get("tasks", [])
+        except (OSError, ValueError):
+            old = []
+    ids = [t["id"] for t in tasks]
+    for fid in old:
+        if fid not in ids:
+            for ext in (".md", ".json"):
+                p = os.path.join(tasks_dir, fid + ext)
+                if os.path.exists(p):
+                    os.unlink(p)
+    for t in tasks:
+        with open(os.path.join(tasks_dir, t["id"] + ".md"), "w") as fh:
+            fh.write(markdown(t))
+        with open(os.path.join(tasks_dir, t["id"] + ".json"), "w") as fh:
+            json.dump(t, fh, indent=1, sort_keys=True)
+    with open(idx, "w") as fh:
+        json.dump({"format": FORMAT, "tasks": ids}, fh, indent=1)
+
+
+def load(tasks_dir, fid):
+    p = os.path.join(tasks_dir, fid + ".json")
+    if not os.path.exists(p):
+        raise FileNotFoundError("no task %s in %s (run dyetb check --tasks %s first)" % (fid, tasks_dir, tasks_dir))
+    with open(p) as fh:
+        return json.load(fh)
+
+
+def all_ids(tasks_dir):
+    idx = os.path.join(tasks_dir, "index.json")
+    if os.path.exists(idx):
+        with open(idx) as fh:
+            return json.load(fh).get("tasks", [])
+    return sorted(f[:-5] for f in os.listdir(tasks_dir) if f.endswith(".json") and f != "index.json")

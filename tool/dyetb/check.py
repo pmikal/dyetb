@@ -151,7 +151,8 @@ def _stmt_lines(models, changes):
 
 def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, out=None, cap_factor=7,
               use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
-              progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False):
+              progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
+              tasks_dir=None):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break."""
@@ -562,6 +563,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             shown = [x for x in shown if x["id"] in keep]
         shown.sort(key=lambda x: (x["file"], x["line"]))
         report["findings"] = shown
+        _attach_tasks(report, root, tasks_dir)
         report["cap"] = {"rule": "%d x changed files (TSE §2.3)" % cap_factor, "value": cap, "over_cap_not_shown": over_cap}
         report["budget"] = {"budget_s": budget_s, "used_s": round(time.perf_counter() - t_start, 2),
                             "breaks_possible": len(todo) + report.get("widening", {}).get("new_breaks", 0),
@@ -1168,6 +1170,36 @@ UNCOLLECTED = "not judged: a test file that imports this code failed to collect"
 CONFIG_EXCLUDED = ("not collected by the repo's pytest configuration (testpaths, python_files, norecursedirs "
                    "or collect_ignore)")
 ROOTS_EXCLUDED = "under none of the test roots in the dyetb configuration (%s)"
+
+
+def _attach_tasks(report, root, tasks_dir):
+    """Agent mode: every finding gets its task (dyetb/tasks.py) in the JSON report, as text
+    ("task") and as the diff of its break; with --tasks DIR the task files are written too."""
+    from . import tasks as T
+    shown_dir = T.DEFAULT_DIR
+    if tasks_dir:
+        a = os.path.abspath(tasks_dir)
+        shown_dir = os.path.relpath(a, os.getcwd()).replace(os.sep, "/") if not os.path.relpath(a, os.getcwd()).startswith("..") else a
+    path_arg = os.path.relpath(root, os.getcwd()).replace(os.sep, "/")
+    path_arg = root if path_arg.startswith("..") else path_arg
+    base = report.get("base")
+    setup = None if tasks_dir else ("If `%s/<id>.json` is not there yet, write the task files first: `dyetb check%s%s --tasks %s`."
+                                    % (shown_dir, "" if path_arg in ("", ".") else " " + path_arg,
+                                       " --base %s" % base if base else " --all", shown_dir))
+    built = []
+    for x in report["findings"]:
+        try:
+            t = T.build(x, root, shown_dir, path_arg, base)
+        except (OSError, ValueError) as e:      # the working tree changed while dyetb ran
+            x["task_error"] = str(e)
+            continue
+        x["diff"] = t["diff"]
+        x["task"] = T.markdown(t, setup)
+        x["verify"] = t["verify"]
+        built.append(t)
+    if tasks_dir:
+        T.write(os.path.abspath(tasks_dir), built)
+        report["tasks"] = {"dir": os.path.abspath(tasks_dir), "written": len(built)}
 
 
 def _why_uncollected(f, failed, cfg=None):

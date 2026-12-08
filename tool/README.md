@@ -70,6 +70,42 @@ dyetb mark ID not-useful [--reason TEXT]
     - `arid_calls` and `disable_rules` (point 7, and the filter rules) go in the same place.
     - An unknown key, a path outside the folder or missing, or both files at once stops dyetb with exit `2` and says which. `dyetb audit` (experimental) cannot use roots with their own folder or command yet, and says so.
 
+## Using dyetb from an agent
+
+```
+dyetb check --tasks .dyetb/tasks [PATH] [--base REF]      # one task per finding: .dyetb/tasks/<id>.md and <id>.json
+dyetb verify ID TEST_FILE [--path PATH] [--budget 2m]     # does this new test catch that finding's break?
+dyetb verify --all .dyetb/tasks                           # every task whose suggested test file exists
+```
+
+The loop:
+
+1. Run `dyetb check --tasks .dyetb/tasks`. Each finding gets a task file.
+2. Hand one task to the agent. It says where the break is (as a diff), which tests ran the line and still passed, and the goal: write a new test that passes on the current code and fails with the diff applied, without editing existing tests or source.
+3. The agent writes the test in the suggested file and runs the `dyetb verify` command from the task.
+4. `verified` (exit 0) means done. Otherwise the output says which half failed: the test fails on the current code, or it still passes with the break applied. The agent changes its test and verifies again.
+5. `dyetb verify --all .dyetb/tasks` gives the summary: verified, not verified, no test yet.
+
+- **What verify does.** It runs the test file twice on the current code, then twice with the finding's break applied, in a private copy of the repo. It never touches your working tree. "Verified" needs every test in the file to pass on the current code, and the file to fail with the break, both times. A test that errors, a collection error, or a run past its own time limit (10 times the clean run, at least 5 s) counts as failing, as in `dyetb check`.
+- **Budget.** Each task has a hard budget, 2 minutes by default (`--budget`). If it runs out, verify exits `3` and gives no verdict.
+- **Same setup as `check`.** Verify uses the same configuration and test roots (point 13). A test file under none of the configured roots cannot be verified, and verify says so.
+- **Stale tasks.** A task records a hash of the file it breaks. If that file has changed since, verify refuses (exit `2`), because the break might no longer land on the same code. Run `dyetb check --tasks` again.
+- **Exit codes:** `0` verified, `1` not verified, `2` could not run, `3` budget ran out. With `--all`, the exit is `0` if every task with a test verified, `1` if any did not, and `4` if no task has a test yet.
+- **No model calls.** dyetb writes the tasks and checks the tests; the agent is yours. Keep `.dyetb/tasks/` out of version control.
+- Every finding's task text is also in the JSON report (`findings[].task`), and the GitHub Action's comment shows it, collapsed, under each finding.
+
+To paste into your agent instructions (`AGENTS.md` or `CLAUDE.md`):
+
+```markdown
+## Tests for dyetb findings
+- `dyetb check --tasks .dyetb/tasks` lists changes no test noticed; each task in `.dyetb/tasks/<id>.md`.
+- For a task: add one new test file (the suggested path) that passes on the current code and fails
+  with the task's diff applied. Never edit existing tests or source to make it pass.
+- Run the task's `dyetb verify` command. Done only when it prints "verified" (exit 0).
+- If it says the test fails on the current code, fix the test's expectation. If it says the test
+  still passes with the break, assert on what the broken line changes.
+```
+
 ## `dyetb keep` (experimental)
 
 ```
