@@ -61,6 +61,13 @@ def verify_command(fid, test, tasks_dir, path_arg):
     return " ".join(shlex.quote(c) for c in cmd)
 
 
+def mark_command(fid, path_arg):
+    cmd = ["dyetb", "mark", fid, "not-useful", "--reason", "..."]
+    if path_arg not in ("", "."):
+        cmd += ["--path", path_arg]
+    return " ".join(shlex.quote(c) if c != "..." else '"..."' for c in cmd)
+
+
 def build(finding, root, tasks_dir=DEFAULT_DIR, path_arg=".", base=None):
     """The task for one finding (a dict; see FORMAT)."""
     rel = finding["file"]
@@ -78,6 +85,7 @@ def build(finding, root, tasks_dir=DEFAULT_DIR, path_arg=".", base=None):
     task["goal"] = GOAL
     task["suggested_test_file"] = suggested_test(finding, passed)
     task["verify"] = verify_command(finding["id"], task["suggested_test_file"], tasks_dir, path_arg)
+    task["mark"] = mark_command(finding["id"], path_arg)
     task["tasks_dir"] = tasks_dir
     return task
 
@@ -103,13 +111,19 @@ def markdown(task, setup=None):
         L += [setup, ""]
     L += ["```", task["verify"], "```", "",
           "It runs the test twice on the current code and twice with the break applied, in a private copy.",
-          "Exit 0 and \"verified\" means done. Otherwise it says which half failed."]
+          "Exit 0 and \"verified\" means done. Otherwise it says which half failed.", "",
+          "## If no test can tell the two versions apart", "",
+          "If no test can tell the current code from the code with this diff applied (the change makes no "
+          "difference any caller can see), do not write a test. Mark the finding instead, with the reason in one sentence:",
+          "", "```", task.get("mark") or mark_command(task["id"], "."), "```"]
     return "\n".join(L) + "\n"
 
 
-def write(tasks_dir, tasks):
+def write(tasks_dir, tasks, marked=()):
     """Write DIR/<id>.md, DIR/<id>.json and DIR/index.json. Task files from an earlier run that
-    index.json listed and this run does not have are removed; nothing else in DIR is touched."""
+    index.json listed and this run does not have are removed, except those of findings marked not
+    useful (`marked`: check hides them), which stay so that `verify --all` can count them; they are
+    listed under "marked" in index.json. Nothing else in DIR is touched."""
     os.makedirs(tasks_dir, exist_ok=True)
     idx = os.path.join(tasks_dir, "index.json")
     old = []
@@ -120,8 +134,14 @@ def write(tasks_dir, tasks):
         except (OSError, ValueError):
             old = []
     ids = [t["id"] for t in tasks]
-    for fid in old:
-        if fid not in ids:
+    try:
+        with open(idx) as fh:
+            old_marked = json.load(fh).get("marked", [])
+    except (OSError, ValueError):
+        old_marked = []
+    kept = sorted(f for f in set(marked) if f not in ids and os.path.exists(os.path.join(tasks_dir, f + ".json")))
+    for fid in list(old) + list(old_marked):
+        if fid not in ids and fid not in kept:
             for ext in (".md", ".json"):
                 p = os.path.join(tasks_dir, fid + ext)
                 if os.path.exists(p):
@@ -132,7 +152,7 @@ def write(tasks_dir, tasks):
         with open(os.path.join(tasks_dir, t["id"] + ".json"), "w") as fh:
             json.dump(t, fh, indent=1, sort_keys=True)
     with open(idx, "w") as fh:
-        json.dump({"format": FORMAT, "tasks": ids}, fh, indent=1)
+        json.dump({"format": FORMAT, "tasks": ids, "marked": kept}, fh, indent=1)
 
 
 def load(tasks_dir, fid):
@@ -144,8 +164,11 @@ def load(tasks_dir, fid):
 
 
 def all_ids(tasks_dir):
+    """Every task in DIR: the findings of the last check, then the tasks of findings since marked not useful."""
     idx = os.path.join(tasks_dir, "index.json")
     if os.path.exists(idx):
         with open(idx) as fh:
-            return json.load(fh).get("tasks", [])
+            d = json.load(fh)
+        ids = list(d.get("tasks", []))
+        return ids + [i for i in d.get("marked", []) if i not in ids]
     return sorted(f[:-5] for f in os.listdir(tasks_dir) if f.endswith(".json") and f != "index.json")

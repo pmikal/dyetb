@@ -4,7 +4,9 @@ the Action at /action). Usage: check_agent_case.py OUTDIR
 
 For three findings (p4 csv_watcher.py:63, p5 expiry_reminder.py:49 and :72) three hand-written
 tests: a correct one must verify; one that cannot fail and one that fails on the real code must be
-rejected, each naming the half that failed."""
+rejected, each naming the half that failed. Marks: p1's finding (a commit after CREATE TABLE, which
+sqlite commits by itself: no test can tell) and p4 csv_watcher.py:60 are marked not useful; verify
+--all counts them on their own, also after check --tasks runs again."""
 import hashlib
 import json
 import os
@@ -77,7 +79,9 @@ for p, sub in BUILDS.items():
         tasks_of[(p, x["file"], x["line"])] = (d, tj)
         need = ["Finding: `%s`" % x["id"], "File: `%s`, line %d" % (x["file"], x["line"]), "```diff\n--- a/" + x["file"],
                 "Write a test that passes on the current code and fails with this diff applied. Add a new test, do not edit existing tests or source.",
-                "dyetb verify %s %s" % (x["id"], tj["suggested_test_file"])]
+                "dyetb verify %s %s" % (x["id"], tj["suggested_test_file"]),
+                "## If no test can tell the two versions apart", "do not write a test",
+                'dyetb mark %s not-useful --reason "..."' % x["id"]]
         check("%s %s:%d: task file has id, file and line, the diff, the goal and the verify command" % (p, x["file"], x["line"]),
               all(n in md for n in need), [n for n in need if n not in md])
         passed = [t for t, o in x["results"].items() if o == "passed"]
@@ -131,10 +135,10 @@ for p, plan in (("p4", {("csv_watcher.py", 63): "p4_dir_named_csv_good"}),
     code, out, err = sh("python -m dyetb verify --all .dyetb/tasks --json %s/%s-all.json" % (O, p), d, p + "-all")
     s = (jload("%s/%s-all.json" % (O, p)) or {}).get("summary", {})
     if p == "p4":
-        check("p4 --all: verified 1, not verified 0, no test yet 1; exit 0", s == {"tasks": 2, "verified": 1, "not_verified": 0, "no_test_yet": 1}
+        check("p4 --all: verified 1, not verified 0, no test yet 1; exit 0", s == {"tasks": 2, "verified": 1, "not_verified": 0, "no_test_yet": 1, "marked_not_useful": 0}
               and code == 0 and "verified: 1" in out and "no test yet: 1" in out, (code, s))
     else:
-        check("p5 --all: verified 1, not verified 1, no test yet 0; exit 1", s == {"tasks": 2, "verified": 1, "not_verified": 1, "no_test_yet": 0}
+        check("p5 --all: verified 1, not verified 1, no test yet 0; exit 1", s == {"tasks": 2, "verified": 1, "not_verified": 1, "no_test_yet": 0, "marked_not_useful": 0}
               and code == 1 and "not verified: 1" in out, (code, s))
     check("%s --all: working tree untouched" % p, tree_hash(d) == before)
 code, out, _ = sh("python -m dyetb verify --all .dyetb/tasks", "/tmp/agent/p3", "p3-all")
@@ -165,6 +169,34 @@ if ("p5", "expiry_reminder.py", 49) in tasks_of:
     with open(src, "w") as fh:
         fh.write(orig)
     check("p5 source changed since the task: exit 2, refuses", code == 2 and "has changed since the task was written" in out, (code, out[:300]))
+
+# dyetb mark ID not-useful: counted on its own by verify --all, kept across check --tasks
+p1 = [tj for (p, f, ln), (d, tj) in tasks_of.items() if p == "p1"]
+check("p1: one finding (the commit after CREATE TABLE)", len(p1) == 1 and p1[0]["file"] == "app.py", [t["file"] for t in p1])
+if p1:
+    d, fid = "/tmp/agent/p1", p1[0]["id"]
+    code, out, err = sh("python -m dyetb mark %s not-useful --reason 'sqlite commits CREATE TABLE itself'" % fid, d, "p1-mark")
+    check("p1 mark: exit 0", code == 0, (code, err[-200:]))
+    for run in ("before", "after"):
+        if run == "after":
+            code, out, err = sh("python -m dyetb check --all --no-cache --quiet --tasks .dyetb/tasks --json %s/p1-check-again.json" % O, d, "p1-check-again")
+            r = jload("%s/p1-check-again.json" % O) or {}
+            idx = jload(os.path.join(d, ".dyetb/tasks/index.json")) or {}
+            check("p1 check again: the marked finding is hidden, its task files kept and listed as marked",
+                  fid in (r.get("marked_hidden") or []) and not r.get("findings") and idx.get("marked") == [fid]
+                  and os.path.exists(os.path.join(d, ".dyetb/tasks", fid + ".md")), (r.get("marked_hidden"), idx))
+        code, out, err = sh("python -m dyetb verify --all .dyetb/tasks --json %s/p1-all-%s.json" % (O, run), d, "p1-all-" + run)
+        s1 = (jload("%s/p1-all-%s.json" % (O, run)) or {}).get("summary", {})
+        check("p1 --all (%s a new check): marked not useful 1, nothing else; exit 0; the reason is shown" % run,
+              code == 0 and s1 == {"tasks": 1, "verified": 0, "not_verified": 0, "no_test_yet": 0, "marked_not_useful": 1}
+              and "marked not useful: 1" in out and "sqlite commits CREATE TABLE itself" in out, (code, s1, out[:300]))
+if ("p4", "csv_watcher.py", 60) in tasks_of:
+    d, tj = tasks_of[("p4", "csv_watcher.py", 60)]
+    sh("python -m dyetb mark %s not-useful --reason 'test reason'" % tj["id"], d, "p4-mark")
+    code, out, err = sh("python -m dyetb verify --all .dyetb/tasks --json %s/p4-all-marked.json" % O, d, "p4-all-marked")
+    s4 = (jload("%s/p4-all-marked.json" % O) or {}).get("summary", {})
+    check("p4 --all after marking :60: verified 1, no test yet 0, marked not useful 1; exit 0",
+          code == 0 and s4 == {"tasks": 2, "verified": 1, "not_verified": 0, "no_test_yet": 0, "marked_not_useful": 1}, (code, s4))
 
 # the PR comment carries each finding's task, collapsed
 sys.path.insert(0, "/action")

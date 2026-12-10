@@ -8,15 +8,16 @@ time limit (10 x the clean run, at least 5 s) counts as failing, as in `dyetb ch
 Same configuration and test roots as `dyetb check`. Hard budget (default 2 min) for each task.
 
 Exit: 0 verified; 1 not verified (says which half failed); 2 could not run; 3 the budget ran out
-first. `--all`: 0 if every task with a test verified (and at least one did), 1 if any did not,
-4 if no task has a test yet, 2 or 3 as above.
+first. `--all`: tasks whose finding is marked not useful (`dyetb mark ID not-useful`) are counted
+on their own and not run. 0 if every task with a test verified and at least one task verified or
+is marked, 1 if any did not verify, 4 if no task has a test yet and none is marked, 2 or 3 as above.
 """
 import json
 import os
 import sys
 import time
 
-from . import FOOTER, __version__, tasks as T
+from . import FOOTER, __version__, marks, tasks as T
 from .check import package_root
 from .engine import CAUGHT
 from .workspace import Workspace, keep_note, note_crash
@@ -143,7 +144,15 @@ def run_verify(root, fid=None, test=None, tasks_dir=T.DEFAULT_DIR, budget_s=120.
             todo = [T.load(tasks_dir, i) for i in T.all_ids(tasks_dir)]
         except (OSError, ValueError) as e:
             return done(COULD_NOT, "dyetb could not run: %s" % e)
-        pairs = [(t, t["suggested_test_file"]) for t in todo]
+        marked = marks.not_useful_ids(root)
+        reason = {m["id"]: m.get("reason", "") for m in marks.load(root)}
+        for t in todo:
+            if t["id"] in marked:
+                f = t["suggested_test_file"]
+                rep["results"].append({"id": t["id"], "file": t["file"], "line": t["line"], "test": f,
+                                       "verdict": "marked not useful", "reason": reason.get(t["id"], ""),
+                                       "test_exists": os.path.exists(os.path.join(root, f))})
+        pairs = [(t, t["suggested_test_file"]) for t in todo if t["id"] not in marked]
     else:
         try:
             task = T.load(tasks_dir, fid)
@@ -154,11 +163,13 @@ def run_verify(root, fid=None, test=None, tasks_dir=T.DEFAULT_DIR, budget_s=120.
             return done(COULD_NOT, "dyetb could not run: the test file must be inside %s" % root)
         pairs = [(task, test)]
     have = [(t, f) for t, f in pairs if os.path.exists(os.path.join(root, f))]
-    rep["results"] = [{"id": t["id"], "file": t["file"], "line": t["line"], "test": f, "verdict": "no test yet",
+    rep["results"] += [{"id": t["id"], "file": t["file"], "line": t["line"], "test": f, "verdict": "no test yet",
                        "why": "%s does not exist" % f} for t, f in pairs if (t, f) not in have]
     if not have:
         if not all_:
             return done(COULD_NOT, "dyetb could not run: no such test file: %s" % pairs[0][1])
+        if any(r["verdict"] == "marked not useful" for r in rep["results"]):
+            return done(VERIFIED, _summary(rep, out_text=True) + "\n" + FOOTER)
         return done(NO_TEST, _summary(rep, out_text=True) + "\nNo task has a test yet, so nothing was verified (exit %d).\n\n%s"
                     % (NO_TEST, FOOTER))
     ws = None
@@ -176,8 +187,8 @@ def run_verify(root, fid=None, test=None, tasks_dir=T.DEFAULT_DIR, budget_s=120.
                 code = c
                 _print_one(rec, out)
         if all_:
-            v = sum(1 for r in rep["results"] if r["verdict"] == "verified")
-            nv = [r for r in rep["results"] if r["verdict"] not in ("verified", "no test yet")]
+            v = sum(1 for r in rep["results"] if r["verdict"] in ("verified", "marked not useful"))
+            nv = [r for r in rep["results"] if r["verdict"] not in ("verified", "no test yet", "marked not useful")]
             code = NOT_VERIFIED if nv else VERIFIED if v else NO_TEST
             print(_summary(rep, out_text=True), file=out)
             for r in nv:
@@ -201,10 +212,15 @@ def _summary(rep, out_text=False):
     rs = rep["results"]
     v = [r for r in rs if r["verdict"] == "verified"]
     nt = [r for r in rs if r["verdict"] == "no test yet"]
-    nv = [r for r in rs if r not in v and r not in nt]
-    rep["summary"] = {"tasks": len(rs), "verified": len(v), "not_verified": len(nv), "no_test_yet": len(nt)}
+    mk = [r for r in rs if r["verdict"] == "marked not useful"]
+    nv = [r for r in rs if r not in v and r not in nt and r not in mk]
+    rep["summary"] = {"tasks": len(rs), "verified": len(v), "not_verified": len(nv), "no_test_yet": len(nt),
+                      "marked_not_useful": len(mk)}
     L = ["dyetb verify --all: %d task%s in %s" % (len(rs), "" if len(rs) == 1 else "s", rep["tasks_dir"]),
          "  verified: %d" % len(v)] + ["    %s %s:%d  %s" % (r["id"], r["file"], r["line"], r["test"]) for r in v] + \
         ["  not verified: %d" % len(nv)] + ["    %s %s:%d  %s  (%s)" % (r["id"], r["file"], r["line"], r["test"], r["verdict"]) for r in nv] + \
-        ["  no test yet: %d" % len(nt)] + ["    %s %s:%d  (expected %s)" % (r["id"], r["file"], r["line"], r["test"]) for r in nt]
+        ["  no test yet: %d" % len(nt)] + ["    %s %s:%d  (expected %s)" % (r["id"], r["file"], r["line"], r["test"]) for r in nt] + \
+        ["  marked not useful: %d" % len(mk)] + ["    %s %s:%d  %s%s" % (r["id"], r["file"], r["line"], r.get("reason") or "(no reason given)",
+                                                                       "  (a test file exists too; not run)" if r.get("test_exists") else "")
+                                                for r in mk]
     return "\n".join(L) + "\n"

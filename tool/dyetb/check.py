@@ -1198,7 +1198,7 @@ def _attach_tasks(report, root, tasks_dir):
         x["verify"] = t["verify"]
         built.append(t)
     if tasks_dir:
-        T.write(os.path.abspath(tasks_dir), built)
+        T.write(os.path.abspath(tasks_dir), built, marked=report.get("marked_hidden") or ())
         report["tasks"] = {"dir": os.path.abspath(tasks_dir), "written": len(built)}
 
 
