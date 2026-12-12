@@ -1,0 +1,4 @@
+{"breaks": [
+  {"file": "wf/core.py", "line": 2, "status": "unstable"}
+ ],
+ "note": "test_core runs line 2 of scale but checks nothing (narrow set: survives). test_doubled reaches scale through wf.util (wider set) and catches the break on its first run only. A catch that does not repeat is unstable, never survived."}

@@ -758,6 +758,10 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
             breaks[i] = {**r, "rescued_by_widening": True, "narrow_tests_run": x["tests_run"],
                          "tests_run": x["tests_run"] + r["tests_run"]}
             w["rescued"].append({"id": x["id"], "file": x["file"], "line": x["line"], "caught_by": r["caught_by"]})
+        elif r["status"] == "unstable" and x["status"] == "survived":
+            # the same rule as for any judge: a kill that does not repeat is "unstable", never "no test noticed"
+            breaks[i] = {**r, "unstable_by_widening": True, "narrow_tests_run": x["tests_run"],
+                         "tests_run": x["tests_run"] + r["tests_run"], "results": {**x.get("results", {}), **r["results"]}}
         else:
             breaks[i] = _unreliable_merge({**x, "results": {**x.get("results", {}), **r["results"]},
                                            "tests_run": x["tests_run"] + r["tests_run"], "wider_tests_run": r["tests_run"]}, r)
@@ -1268,6 +1272,11 @@ def _widen_ordered(report, ws, models, changes, cmap, narrow, wide, dist, breaks
                 if not x.get("found_by_widening"):
                     w["rescued"].append({"id": x["id"], "file": x["file"], "line": x["line"], "caught_by": r["caught_by"]})
                 open_surv.discard(x["id"])
+            elif r["status"] == "unstable" and x["status"] == "survived":
+                # the same rule as for any judge: a kill that does not repeat is "unstable", never "no test noticed"
+                breaks[j] = {**r, "results": res, "tests_run": x["tests_run"] + r["tests_run"], "unstable_by_widening": True,
+                             **({"narrow_tests_run": x.get("narrow_tests_run", x["tests_run"])}
+                                if not x.get("found_by_widening") else {"found_by_widening": True})}
             else:
                 breaks[j] = _unreliable_merge({**x, "results": res, "tests_run": x["tests_run"] + r["tests_run"]}, r)
         # lines first reached in this batch: break them now with this batch's judges

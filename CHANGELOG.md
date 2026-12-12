@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `dyetb check`: in the wider check, a survivor whose new catch does not repeat is "unstable", never "no test noticed", the same rule as for every other judge (fixture `tool/tests/widen_flaky_case`).
 - Trace candidate fixes and replay historical changes with `attribute`, `replay` and `compare`. Combine aggregate counts with `digest`.
 - Check test effectiveness with `suite`, `matrix` and `refactor`. No tests are removed.
 - Generate and replay independent expectations through a trusted adapter and a disposable Docker runner with `auto-intent`.
