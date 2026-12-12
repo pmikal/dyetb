@@ -1,0 +1,6 @@
+[project]
+name = "subproc-helper-case"
+version = "0.0.0"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

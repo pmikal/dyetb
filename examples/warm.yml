@@ -1,0 +1,21 @@
+# Copy to .github/workflows/dyetb-warm.yml. Match the observation job's Python,
+# path, pytest arguments and install command. Pin the same reviewed dyetb SHA.
+name: dyetb warm
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pmikal/dyetb@main
+        with:
+          mode: warm
+          budget: 100m

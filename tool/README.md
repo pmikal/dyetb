@@ -6,6 +6,10 @@
 
 **Status:** version 0.1.0, a preview. `dyetb check` is the main command. `dyetb keep` and `dyetb audit` are experimental.
 
+## Observe and review
+
+See the [observation guide](../OBSERVATION.md) for the read-only GitHub workflow, sampling, independent requirement checks, local feedback and PR outcomes. The existing Action mode `check` posts comments. Choose `mode: shadow` for measurement only.
+
 ## `dyetb check`
 
 ```
@@ -37,7 +41,7 @@ dyetb mark ID not-useful [--reason TEXT]
    - **Nothing to break.** If no changed line can be broken (lines outside every function, version strings, lines the filter skips), dyetb says so and stops before building anything.
 4. **Code not worth a test is skipped before any break is made.** Examples are logging, printing, progress-bar updates, sleeps and timeouts, flag definitions, text and messages, `if __name__ == "__main__":` and debug-only code. A progress-bar call such as `bar.update()` is skipped only when `bar` can be traced in the same file to a `tqdm` call (or a known equivalent), never by its name. All the rules are in one readable file, [`dyetb/filter_rules.py`](dyetb/filter_rules.py), and each one says where it comes from.
 5. **Report.** Each break no test noticed is shown in plain words: file, line, what was changed, and that no test noticed. With `--json` you also get the full record, including which test caught which break.
-6. **Exit code:** `0` means every break tried was noticed, `1` means findings, `2` means dyetb could not run, `3` means the budget ran out before the check finished (setup, breaks or the wider check) and nothing was found, `4` means nothing was judged: no break was tried for another reason (for example, no test runs the changed lines), or nothing was found but some lines were not judged (a test that runs the line is unreliable, see point 11; or a test file that imports the code failed to collect, see point 12). dyetb never exits `0` when no break was tried. A CI job can choose whether to fail on `1` and `4`.
+6. **Exit code:** `0` means every break tried was noticed, `1` means findings, `2` means dyetb could not run (for example, pytest crashed while collecting the tests), `3` means the budget ran out before the check finished (setup, breaks or the wider check) and nothing was found, `4` means nothing was judged: no break was tried for another reason (for example, no test runs the changed lines), or nothing was found but some lines were not judged (a test that runs the line is unreliable, see point 11; or a test file that imports the code failed to collect, see point 12). dyetb never exits `0` when no break was tried. A CI job can choose whether to fail on `1` and `4`.
 7. **Feedback.** `dyetb mark ID not-useful` hides a finding in later runs. Marks are stored in `.dyetb/marks.jsonl`; commit the file to share marks with your team. To skip a whole family of calls, add patterns to the configuration (point 13), for example in `pyproject.toml`:
    ```toml
    [tool.dyetb]
@@ -87,7 +91,7 @@ The loop:
 4. `verified` (exit 0) means done. Otherwise the output says which half failed: the test fails on the current code, or it still passes with the break applied. The agent changes its test and verifies again. If no test can tell the two versions apart, the agent writes no test and runs the task's `dyetb mark ID not-useful --reason "..."` instead.
 5. `dyetb verify --all .dyetb/tasks` gives the summary: verified, not verified, no test yet, marked not useful.
 
-- **What verify does.** It runs the test file twice on the current code, then twice with the finding's break applied, in a private copy of the repo. It never touches your working tree. "Verified" needs every test in the file to pass on the current code, and the file to fail with the break, both times. A test that errors, a collection error, or a run past its own time limit (10 times the clean run, at least 5 s) counts as failing, as in `dyetb check`.
+- **What verify does.** It runs the test file twice on the current code, then twice with the finding's break applied, in a private copy of the repo. It never touches your working tree. "Verified" needs every test in the file to pass on the current code, and the file to fail with the break, both times. The same test must fail during the test call on both mutated runs. Skips, fixture errors, collection changes, crashes and timeouts cannot verify a repair. Review the failure reason since application exceptions can also fail a test.
 - **Budget.** Each task has a hard budget, 2 minutes by default (`--budget`). If it runs out, verify exits `3` and gives no verdict.
 - **Same setup as `check`.** Verify uses the same configuration and test roots (point 13). A test file under none of the configured roots cannot be verified, and verify says so.
 - **Stale tasks.** A task records a hash of the file it breaks. If that file has changed since, verify refuses (exit `2`), because the break might no longer land on the same code. Run `dyetb check --tasks` again.
@@ -231,9 +235,14 @@ The 30-minute timeout leaves room for setup after a 20-minute budget. Do not run
 | `pytest-args` | none | extra pytest arguments for every pytest run dyetb makes (through `PYTEST_ADDOPTS`) |
 | `path` | `.` | the project folder (its tests and pytest configuration), for a monorepo |
 | `install` | `auto` | `auto`: `pip install -r` each `requirements*.txt`, else `pip install -e .`; `none`; or a shell command |
-| `mode` | `check` | `warm` fills the cache instead (see below) |
+| `mode` | `check` | `warm` fills the cache. `shadow` observes without posting. |
+| `sample` | `100` | Shadow only. Percentage of PRs to measure. |
+| `details` | `false` | Shadow only. Upload a separate detailed report containing private code. |
+| `no-fork` | `false` | Shadow only. Force fresh processes from the start. Otherwise dyetb automatically stops using the fork server if a clean test fails only there. |
+| `intent` | empty | Shadow only. Requirements manifest relative to the project. |
+| `group` | `observation` | Shadow only. Experiment label, also accepts A through D. |
 | `feedback` | `false` | `true`: reactions on findings become marks (see below) |
-| `cache` | `true` | restore and save the map and screening cache with the Actions cache |
+| `cache` | `true` | restore and save the map and screening cache. Shadow mode only restores. |
 
 **The comment** opens with one line that says what happened:
 - the findings, each with its id;
@@ -322,7 +331,7 @@ dyetb implements practices described in published papers. It does not claim to b
 5. **Breaks are written into a private copy of the repo,** not into a temporary version-control state (TSE §2.3). The effect is the same.
 6. **Some code is never broken:** `def`, `class` and `import` lines, default argument values, and module-level code such as tables and constants (anything that runs only when a module is imported). Google's rules skip default values (SEIP App. A.2.5). Skipping the rest is dyetb's own choice: such lines are not test goals for a single change. They are listed separately in the report. A line that some test runs is broken, and every test file whose import at collection runs that line judges it too.
 7. **Flaky tests are set aside before anything is broken.** Every test that would judge a break is run three more times on the unchanged code, and a test that fails or changes result in any run never counts as noticing a break. The Google papers do not describe flaky-test handling (IMPLEMENTATION_NOTES G25).
-8. **Speed:** breaks are run from a process that has already imported pytest and third-party libraries. The tests that run a line are tried fastest first, and `check` stops at the first one that notices. These choices are dyetb's own. `--all-tests` runs every test instead, and `--no-fork` starts a new process for every break.
+8. **Speed:** breaks are run from a process that has already imported pytest and third-party libraries. The tests that run a line are tried fastest first, and `check` stops at the first one that notices. These choices are dyetb's own. `--all-tests` runs every test instead, and `--no-fork` starts a new process for every break. If a test that catches a break fails on unchanged code when started from that process but passes in a new one (a library whose background thread does not survive the fork, for example), dyetb stops using it for the rest of the check, judges the break again in new processes, and says so in the report.
 9. **Which tests run a line is found from imports first, then from coverage.**
    - Google's papers compute line coverage for the change first and run the minimal set of tests it gives (TSE §2.1; SEIP §2.3.2, §3).
    - dyetb maps only the test files that import the changed code directly, then checks every negative verdict against a wider set (see `dyetb check` above).

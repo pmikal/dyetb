@@ -41,6 +41,7 @@ class RunResult:
     wall: float = 0.0
     timed_out: bool = False
     crashed: bool = False       # no results file: pytest died or could not start
+    internal_error: bool = False  # pytest exit 3 (INTERNALERROR): pytest itself broke, e.g. a module ended the process at import
     returncode: int = 0
     stderr_tail: str = ""
     collected: list = field(default_factory=list)
@@ -57,6 +58,7 @@ class Workspace:
     extra_args: list = field(default_factory=list)
     server: object = None
     keep_logs: bool = False      # on a failure the logs stay (the repo copy is removed)
+    server_dropped: str = ""     # why the fork server was stopped during the run (every later run starts a new process)
     config: object = None        # dyetb/config.py Config; read from src_root when not given
     _originals: dict = field(default_factory=dict)
 
@@ -224,6 +226,7 @@ class Workspace:
             out.wall += r.wall
             out.timed_out |= r.timed_out
             out.crashed |= r.crashed
+            out.internal_error |= r.internal_error
             out.returncode = out.returncode or r.returncode
             out.stderr_tail = (out.stderr_tail + "\n" + r.stderr_tail).strip()[-3000:]
         out.groups = len(parts)
@@ -320,8 +323,8 @@ class Workspace:
         tail = ((out or "")[-1500:] + "\n" + (err or "")[-1500:]).strip()
         self._log(pyargs, envx, rc, wall, timed_out, crashed, out, err)
         return RunResult(tests=tests, missing=missing, modules=modules, wall=wall, timed_out=timed_out,
-                         crashed=crashed, returncode=rc, stderr_tail=tail, collected=collected, shared=shared,
-                         collect_failed=failed)
+                         crashed=crashed, internal_error=(not timed_out and rc == 3), returncode=rc,
+                         stderr_tail=tail, collected=collected, shared=shared, collect_failed=failed)
 
     # ---- fork server (later runs skip the imports) ---------------------------------------------
     def start_server(self, modules):
@@ -339,6 +342,16 @@ class Workspace:
             return {"used": False, "why": "preloading imported project code: %s" % ", ".join(info["contaminated"][:5])}
         self.server = srv
         return {"used": True, "preloaded": info.get("loaded", 0), "preload_failed": info.get("failed", 0)}
+
+    def drop_server(self, why):
+        """Stop using the fork server: every later run starts a new Python process."""
+        if self.server is not None:
+            try:
+                self.server.close()
+            except Exception:  # noqa: BLE001  (a dead fork server is already not used)
+                pass
+            self.server = None
+        self.server_dropped = why
 
     def swap(self, rel, new_text):
         """Context manager: write new_text to rel in the copy, restore afterwards."""

@@ -1,0 +1,35 @@
+name: dyetb release checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ./tool
+      - run: docker build -f sandbox.Dockerfile -t dyetb-sandbox:local ./tool
+      - name: Run integration and regression tests including the real sandbox
+        env:
+          DYETB_SANDBOX_IMAGE: dyetb-sandbox:local
+        run: python -m pytest -q tool/tests/test_*.py action/test_shadow.py
+      - name: Smoke-test the packaged Action
+        uses: ./
+        id: smoke
+        with:
+          mode: shadow
+          path: examples/p5/reminder
+          python-version: ''
+          install: none
+          cache: 'false'
+          base: HEAD
+      - name: Verify the empty change was recorded accurately
+        env:
+          STATUS: ${{ steps.smoke.outputs.status }}
+        run: test "$STATUS" = nothing_judged

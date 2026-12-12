@@ -2,9 +2,8 @@
 
 The test file is run twice on the current code, then twice with the finding's break applied, in a
 private copy of the repo (the working tree is never touched). "Verified" (exit 0) only if every
-test in the file passes on the current code both times, and the file fails with the break
-both times. A failing, erroring or crashing test, a collection error, or a run that goes past its own
-time limit (10 x the clean run, at least 5 s) counts as failing, as in `dyetb check`.
+test in the file passes on both clean runs, and the same test fails during the call phase
+on both mutated runs. Infrastructure errors, skips and timeouts cannot verify a repair.
 Same configuration and test roots as `dyetb check`. Hard budget (default 2 min) for each task.
 
 Exit: 0 verified; 1 not verified (says which half failed); 2 could not run; 3 the budget ran out
@@ -84,6 +83,8 @@ def _one(ws, task, test, deadline, out):
                             "output_tail": r.stderr_tail[-1500:] if failed else ""})
         return failed, why, r
 
+    clean_nodes = None
+    catches = None
     try:
         for i in range(RUNS):
             failed, why, r = run("current")
@@ -93,6 +94,11 @@ def _one(ws, task, test, deadline, out):
                 return NOT_VERIFIED, dict(rec, verdict="not verified", half="current code",
                                           why="on the current code the test %s (run %d of %d); it must pass there" % (why, i + 1, RUNS),
                                           output_tail=r.stderr_tail[-1500:])
+            if (r.returncode != 0 or r.missing or any(t.get("outcome") != "passed" for t in r.tests.values())
+                    or (clean_nodes is not None and set(r.tests) != clean_nodes)):
+                return NOT_VERIFIED, dict(rec, verdict="not verified", half="current code",
+                                          why="the same tests must all pass in both clean runs")
+            clean_nodes = set(r.tests)
         with ws.swap(rel, broken):
             for i in range(RUNS):
                 failed, why, r = run("break")
@@ -100,6 +106,17 @@ def _one(ws, task, test, deadline, out):
                     return NOT_VERIFIED, dict(rec, verdict="not verified", half="break",
                                               why="with the break applied the test still passed (run %d of %d: %s); "
                                                   "it does not notice this break" % (i + 1, RUNS, why))
+                failed_nodes = {t for t, v in r.tests.items() if v.get("outcome") == "failed"}
+                if (r.returncode != 1 or r.crashed or r.timed_out or r.collect_failed or r.missing
+                        or set(r.tests) != clean_nodes
+                        or any(v.get("outcome") not in ("passed", "failed") for v in r.tests.values())):
+                    return NOT_VERIFIED, dict(rec, verdict="not verified", half="break",
+                                              why="the mutated run did not finish normally with the same tests")
+                catches = failed_nodes if catches is None else catches & failed_nodes
+                if not catches:
+                    return NOT_VERIFIED, dict(rec, verdict="not verified", half="break",
+                                              why="no single test consistently failed with the break")
+            rec["caught_by"] = sorted(catches)
     except _Budget as e:
         return BUDGET, dict(rec, verdict="budget ran out", why="the budget ran out during a run on the %s"
                             % ("current code" if str(e) == "current" else "break"))
@@ -125,10 +142,11 @@ def run_verify(root, fid=None, test=None, tasks_dir=T.DEFAULT_DIR, budget_s=120.
     t_start = time.perf_counter()
     root = os.path.abspath(root)
     tasks_dir = tasks_dir if os.path.isabs(tasks_dir) else os.path.join(os.getcwd(), tasks_dir)
-    rep = {"tool": "dyetb verify", "version": __version__, "root": root, "tasks_dir": tasks_dir, "budget_s": budget_s,
+    rep = {"schema_version": 1, "tool": "dyetb verify", "version": __version__, "root": root, "tasks_dir": tasks_dir, "budget_s": budget_s,
            "results": []}
 
     def done(code, msg=None):
+        rep["timing"] = {"total_s": round(time.perf_counter() - t_start, 3)}
         rep["exit"] = code
         if msg:
             print(msg, file=out)

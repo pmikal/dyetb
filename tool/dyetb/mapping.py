@@ -154,13 +154,18 @@ def map_files(ws, test_files, measured, deadline, cache, progress, label="covera
                    "collect": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in bc.items()},
                    "import_only": {r: sorted(v) for r, v in bi.items()}, "measured": sorted(bm),
                    "modules": mods_out(ws, run.modules), "wall": run.wall, "startup": max(0.0, run.wall - dur),
+                   "collection_incomplete": bool(run.collect_failed or run.crashed or run.missing
+                                                or set(run.collected) != set(run.tests)
+                                                or run.returncode not in (0, 1, 5)),
                    "crashed": run.crashed and not run.tests, "tail": run.stderr_tail[-2000:]}
-            if not got["crashed"]:
+            if not got["crashed"] and not got["collection_incomplete"]:
                 cache.put("map", parts, got)
         else:
             info["from_cache"] += 1
+        if got.get("collection_incomplete"):
+            info["collection_incomplete"] = True
         if got.get("crashed"):
-            info.setdefault("crashed_batches", []).append({"files": batch[:5], "tail": got.get("tail", "")})
+            info.setdefault("crashed_batches", []).append({"files": (batch or [])[:5], "tail": got.get("tail", "")})
         clean.update(got["clean"])
         for r, per in got["lines"].items():
             dst = lines.setdefault(r, {})

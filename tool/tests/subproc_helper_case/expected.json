@@ -1,0 +1,5 @@
+{"lines": {"2": "caught", "3": "caught"},
+ "caught_by": {"2": ["tests/test_paging.py::TestInChild::test_default_in_child"],
+               "3": ["tests/test_paging.py::TestInChild::test_default_in_child"]},
+ "findings": [], "exit": 0,
+ "note": "Lines 2 and 3 (the default when flag is None) are run in-process only with no argument, where the in-process type test still passes (the result is bool). Only TestInChild::test_default_in_child, which starts the child through self._run, sees the breaks. Before the fix that child test is never run against them (its own body starts no child process, so it is not treated as a subprocess test), so both survive: no test noticed."}

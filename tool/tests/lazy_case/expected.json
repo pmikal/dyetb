@@ -1,0 +1,4 @@
+{"lines": {"6": "caught", "7": "caught", "8": "caught", "9": "caught"},
+ "caught_by": {"8": ["tests/test_registry.py::test_alpha_value"], "9": ["tests/test_registry.py::test_alpha_value"]},
+ "findings": [], "exit": 0,
+ "note": "Line 9 (the body line) survived before the fix: test_table_is_dict alone ran it, and it asserts only the type. Line 8 (the for) had the same cause."}

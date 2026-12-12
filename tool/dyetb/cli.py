@@ -88,6 +88,10 @@ def main(argv=None):
     m.add_argument("--reason", default="")
     m.add_argument("--path", default=".")
 
+    from . import attribution, autointent, evidence, intent, matrix, observe, reconcile, refactor, replay, review, suite
+    for module in (observe, intent, review, reconcile, replay, attribution, matrix, suite, autointent, evidence, refactor):
+        module.add_parser(sub)
+
     a = ap.parse_args(argv)
     try:
         return _dispatch(a)
@@ -109,6 +113,8 @@ def main(argv=None):
 
 
 def _dispatch(a):
+    if hasattr(a, "handler"):
+        return a.handler(a)
     if a.cmd == "check":
         from .check import run_check
         return run_check(a.path, base=a.base, all_lines=a.all, budget_s=a.budget, json_path=a.json_path,

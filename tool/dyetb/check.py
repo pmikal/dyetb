@@ -63,7 +63,7 @@ SCREEN_RUNS = 3
 
 
 def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progress, startup=0.0, durations=None, xc=None,
-                 fixed=None):
+                 fixed=None, stable_exclusions=None):
     """Flaky tests must not judge: `judges` are run SCREEN_RUNS more times on the real
     code, recording coverage. A judge that does not pass in every run is set aside. A judge counts
     as running a line only if it ran it in every run, including the map run (`lines` is narrowed
@@ -115,6 +115,8 @@ def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progre
     for i, r in enumerate(runs):
         for t in judges:
             o = r["outcomes"].get(t, "not run")
+            if stable_exclusions is not None and stable_exclusions.get(t) != o:
+                stable_exclusions.pop(t, None)
             if o != "passed" and t not in set_aside:
                 set_aside[t] = "run %d of %d on unchanged code: %s" % (i + 1, SCREEN_RUNS, o)
     first = {t: {"outcome": runs[0]["outcomes"].get(t), "duration": runs[0]["durations"].get(t, 0.0)} for t in judges}
@@ -152,7 +154,7 @@ def _stmt_lines(models, changes):
 def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, out=None, cap_factor=7,
               use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
               progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
-              tasks_dir=None):
+              tasks_dir=None, suite=None):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break."""
@@ -167,9 +169,10 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     root = os.path.abspath(root)
     cfg = load_config(root)
     filt = Filter(user_calls=cfg.get("arid_calls", ()), disabled=cfg.get("disable_rules", ()))
-    report = {"tool": "dyetb check", "version": __version__, "root": root, "footer": FOOTER,
+    report = {"schema_version": 1, "tool": "dyetb check", "version": __version__, "root": root, "footer": FOOTER,
               "budget_s": budget_s, "mode": "warm: map and screen only, no breaks" if warm else "full" if full else "narrow, then wider for every negative verdict"}
 
+    report["all_tests"] = not stop_first
     pg.phase("finding changed lines")
     # configured source paths win over detection: every .py file that is not a test by its name is a
     # candidate, then those outside the source paths are listed, not checked
@@ -292,6 +295,14 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 col = ws.run_pytest(extra=("--collect-only",), fresh=True, timeout=max(1.0, deadline - time.perf_counter()))
                 if col.timed_out:
                     return finish(3, _setup_unfinished(report, "collecting the tests", "pytest --collect-only"))
+                if col.crashed or col.internal_error or col.returncode == 4:
+                    report["collection_failure"] = {"returncode": col.returncode, "internal_error": col.internal_error}
+                    if col.returncode == 4 and not col.internal_error:
+                        return finish(2, "dyetb could not run: pytest rejected collection arguments.\n" + col.stderr_tail[-2000:])
+                if col.crashed or col.internal_error:       # a crashed collection is not cached and not used
+                    why = ", exit 3: internal error" if col.internal_error else ""
+                    return finish(2, "dyetb could not run: pytest crashed while collecting the tests (pytest --collect-only%s).\n"
+                                  % why + col.stderr_tail[-2000:])
                 got = {"collected": col.collected, "failed": col.collect_failed}
                 if col.collected:
                     cache.put("collect", {"what": "default"}, got)
@@ -340,6 +351,10 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         report["map"] = {**minfo, "tests": len(cmap.clean),
                          "not_passing_clean": sorted(n for n, r in cmap.clean.items() if r["outcome"] != "passed"),
                          "outside_copy": cmap.outside_copy}
+        if not stop_first:
+            report["test_durations"] = {n: t["duration"] for n, t in cmap.clean.items() if "duration" in t}
+        if suite is not None and (minfo.get("crashed_batches") or minfo.get("collection_incomplete")):
+            return finish(2, "dyetb suite: incomplete baseline collection")
         if not minfo["complete"]:
             return finish(3, _setup_unfinished(report, "the coverage map", "%d of %d test files mapped"
                                                % (minfo["files_mapped"], minfo["test_files"])))
@@ -366,6 +381,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         for rel, sls in stmt.items():
             for sl in sls:
                 judges |= set(cmap.tests_for(rel, sl))
+        if suite is not None:
+            judges.update(cmap.clean)
         set_aside = {t: "first run (coverage map) on unchanged code: %s" % cmap.clean[t]["outcome"]
                      for t in judges if t in cmap.clean and cmap.clean[t]["outcome"] != "passed"}
         aside_cov = {}
@@ -375,9 +392,14 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                     aside_cov.setdefault(rel, {}).setdefault(ln, set()).add(t)
         screen = [] if lazy_screen else sorted(judges)
         map_lines = {r: {ln: set(ts) for ln, ts in per.items()} for r, per in cmap.lines.items()}
+        stable_exclusions = None
+        if suite is not None:
+            stable_exclusions = {t: v["outcome"] for t, v in cmap.clean.items()
+                                 if v["outcome"] in ("skipped", "xfailed")}
+            report["stable_exclusions"] = stable_exclusions
         ok, acov, first = screen_tests(ws, screen, set_aside, list(changes), cmap.lines, deadline, cache, pg,
                                        startup=cmap.startup, durations={t: r.get("duration", 0.0) for t, r in cmap.clean.items()},
-                                       fixed=cmap.credit)
+                                       fixed=cmap.credit, stable_exclusions=stable_exclusions)
         for rel, per in acov.items():
             for ln, ts in per.items():
                 aside_cov.setdefault(rel, {}).setdefault(ln, set()).update(ts)
@@ -478,6 +500,11 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         breaks, not_tried = [], 0
         pg.phase("breaking", "%d breaks" % len(todo))
 
+        if suite is not None:
+            # Nightly audits need every test and every repeatable catcher, not PR display caps.
+            _categorize(files_report, models, changes)
+            return finish(suite.process(ws, models, todo, report, deadline))
+
         line_aside = {}      # (file, statement line) -> tests set aside while judging a break there
 
         def run_break(b, tests, prior=()):
@@ -517,8 +544,14 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                aside_cov, deadline, cache, pg, run_break, judges_for, rejudge, ext)
         tm["widening_s"] = round(time.perf_counter() - t_mark, 2)
 
+        t_mark = time.perf_counter()
+        _callers_of_function(report, ws, models, changes, cmap, breaks, tests_of, set_aside, aside_cov, deadline,
+                             cache, pg, run_break, judges_for, rejudge)
+        _subprocess_tests(report, ws, models, changes, cmap, breaks, tests_of, set_aside, aside_cov, deadline,
+                          cache, pg, run_break, judges_for, rejudge, narrow)
         _survivor_guard(report, ws, models, changes, cmap, breaks, files_report, set_aside, aside_cov, deadline,
                         cache, pg, judges_for, rejudge)
+        tm["survivor_checks_s"] = round(time.perf_counter() - t_mark, 2)
         report["cross_commit"] = cache.xc.stats() if cache.xc.on else None
         _not_judged_uncollected(report, graph if not full else None, changes, breaks, files_report)
         for x in breaks:
@@ -572,6 +605,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                                 "warm": cache.misses == 0 and cache.hits > 0})
         # a check the budget cut short is not a pass
         incomplete = bool(not_tried) or not (report.get("widening") or {}).get("complete", True) \
+            or not (report.get("callers_check") or {}).get("complete", True) \
+            or not (report.get("subprocess_check") or {}).get("complete", True) \
             or not (report.get("survivor_guard") or {}).get("complete", True)
         report["budget_ran_out"] = incomplete
         blocked = report["not_judged_unreliable"] or (report.get("not_judged_uncollected") or {}).get("lines")
@@ -584,6 +619,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                                         else "test files that import the changed code failed to collect"
                                         if (report.get("not_judged_uncollected") or {}).get("lines")
                                         else "no changed line has a test that can judge a break")
+        if ws.server_dropped:
+            report["fork_server"] = {**report.get("fork_server", {}), "dropped": ws.server_dropped}
         tm["total_s"] = round(time.perf_counter() - t_start, 2)
         report["exit"] = code
         note = keep_note(ws, code, report)
@@ -687,6 +724,7 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
     ok, acov, _ = screen_tests(ws, sorted(new_j), set_aside, list(changes), wlines, deadline, cache, pg,
                                startup=wmap.startup, durations={t: r.get("duration", 0.0) for t, r in wmap.clean.items()},
                                fixed=wcredit)
+    w["judges_screened"] = sorted(new_j)
     for rel, per in acov.items():
         for ln, ts in per.items():
             aside_cov.setdefault(rel, {}).setdefault(ln, set()).update(ts)
@@ -787,6 +825,234 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
                "" if w["complete"] else " (budget ended: " + w.get("label", "") + ")"))
 
 
+def _enclosing_def(m, line):
+    """The innermost function whose body holds the statement at `line`, or None (module level)."""
+    node = m.stmt_at(line)
+    while node is not None and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        node = m.parent.get(node)
+    return node
+
+
+def _callers_of_function(report, ws, models, changes, cmap, breaks, tests_of, set_aside, aside_cov, deadline,
+                         cache, pg, run_break, judges_for, rejudge):
+    """A survivor may sit in a function whose body one test runs only on its first call (lazy
+    one-time initialisation into module state): the coverage map credits those lines to that test
+    alone, and each break runs in a fresh process where the state is unset again. So every other
+    test that the map says runs any line of the same function is run against the break too, after
+    screening the ones not screened yet (as the wider judges are). A catch rescues the verdict. A
+    break outside any function is skipped."""
+    surv = [i for i, x in enumerate(breaks) if x["status"] in ("survived", "unstable") and x["id"] in tests_of]
+    w = {"survivors_before": len(surv), "survivors_after": len(surv), "rescued": [], "complete": True}
+    report["callers_check"] = w
+    found_by = {}
+    for i in surv:
+        x = breaks[i]
+        fn = _enclosing_def(models[x["file"]], x["line"])
+        if fn is None:
+            continue
+        found = set()
+        for ln in range(fn.lineno, fn.end_lineno + 1):
+            found |= cmap.tests_for(x["file"], ln)
+        found_by[i] = found
+    wanted = {i: [t for t in judges_for(found) if t not in breaks[i].get("results", {})] for i, found in found_by.items()}
+    wanted = {i: ts for i, ts in wanted.items() if ts}
+    if not wanted:
+        w["note"] = "no survivor has another test that runs its function"
+        return
+    screened = set(report.get("judges_screened", [])) | set((report.get("widening") or {}).get("judges_screened", []))
+    fresh = sorted({t for ts in wanted.values() for t in ts} - screened)
+    if fresh:
+        pg.phase("callers", "%d tests that run the functions of %d survivors, screened first" % (len(fresh), len(wanted)))
+        ok, acov, _ = screen_tests(ws, fresh, set_aside, list(changes), cmap.lines, deadline, cache, pg,
+                                   startup=cmap.startup, durations={t: r.get("duration", 0.0) for t, r in cmap.clean.items()},
+                                   fixed=getattr(cmap, "credit", None))
+        for rel, per in acov.items():
+            for ln, ts in per.items():
+                aside_cov.setdefault(rel, {}).setdefault(ln, set()).update(ts)
+        if not ok:      # a test not screened is not judged
+            w["complete"] = False
+            wanted = {i: [t for t in judges_for(found_by[i]) if t not in breaks[i].get("results", {}) and t not in fresh]
+                      for i in wanted}
+            wanted = {i: ts for i, ts in wanted.items() if ts}
+    for i in sorted(wanted):
+        x = breaks[i]
+        if time.perf_counter() >= deadline:
+            w["complete"] = False
+            continue
+        b, tests = tests_of[x["id"]]
+        more = wanted[i]
+        r = run_break(b, more)
+        if r["status"] == NOT_TRIED:
+            w["complete"] = False
+            continue
+        if r["status"] == "caught":
+            tests_of[x["id"]] = (b, sorted(set(tests) | set(more)))
+            breaks[i] = {**r, "rescued_by_callers": True, "narrow_tests_run": x["tests_run"],
+                         "tests_run": x["tests_run"] + r["tests_run"]}
+            w["rescued"].append({"id": x["id"], "file": x["file"], "line": x["line"], "caught_by": r["caught_by"]})
+        elif r["status"] == "unstable" and x["status"] == "survived":
+            # the same rule as for any judge: a kill that does not repeat is "unstable", never "no test noticed"
+            breaks[i] = {**r, "unstable_by_callers_tests": True, "narrow_tests_run": x["tests_run"],
+                         "tests_run": x["tests_run"] + r["tests_run"], "results": {**x.get("results", {}), **r["results"]}}
+        else:
+            breaks[i] = _unreliable_merge({**x, "results": {**x.get("results", {}), **r["results"]},
+                                           "tests_run": x["tests_run"] + r["tests_run"], "callers_tests_run": r["tests_run"]}, r)
+    rejudge()
+    w["survivors_after"] = sum(1 for x in breaks if x["status"] in ("survived", "unstable"))
+    if not w["complete"]:
+        for i in wanted:
+            if breaks[i]["status"] in ("survived", "unstable"):
+                breaks[i]["checked_against"] = (breaks[i].get("checked_against", "") + "; " if breaks[i].get("checked_against") else "") + \
+                    "the other tests that run its function could not all be checked within the budget"
+    if w["rescued"]:
+        pg.note("callers: survivors %d -> %d (rescued by tests that run the same function: %d)"
+                % (w["survivors_before"], w["survivors_after"], len(w["rescued"])))
+
+
+_CHILD_PROCESS = {("subprocess", n) for n in ("run", "Popen", "call", "check_call", "check_output")} | {("os", "system"), ("os", "popen")}
+
+
+def _subprocess_test_names(src):
+    """Test functions that start a child Python process (subprocess.run/Popen/call/check_call/
+    check_output, os.system, os.popen, or name sys.executable), directly or through a helper in the same
+    file: a function is spawning if its body does that, or calls a spawning function by plain name
+    (module-level) or as self.name / cls.name (a method of its class), to a fixpoint. Returns the
+    spawning test_* functions and test_* methods of Test* classes as "func" or "Class::func"."""
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError):
+        return []
+
+    def child_process(fn):
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+                if (n.value.id, n.attr) in _CHILD_PROCESS or (n.value.id, n.attr) == ("sys", "executable"):
+                    return True
+        return False
+
+    # (class or None, name) -> def node, in file order
+    defs = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defs[(None, node.name)] = node
+        elif isinstance(node, ast.ClassDef):
+            for m in node.body:
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    defs[(node.name, m.name)] = m
+
+    def callees(fn, cls):
+        for n in ast.walk(fn):
+            f = n.func if isinstance(n, ast.Call) else None
+            if isinstance(f, ast.Name) and (None, f.id) in defs:
+                yield (None, f.id)
+            elif (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls")
+                  and cls and (cls, f.attr) in defs):
+                yield (cls, f.attr)
+
+    spawning = {k for k, fn in defs.items() if child_process(fn)}
+    grew = True
+    while grew:
+        grew = False
+        for k, fn in defs.items():
+            if k not in spawning and any(c in spawning for c in callees(fn, k[0])):
+                spawning.add(k)
+                grew = True
+
+    out = []
+    for cls, name in defs:
+        if (cls, name) not in spawning or not name.startswith("test_"):
+            continue
+        if cls is None:
+            out.append(name)
+        elif cls.startswith("Test"):
+            out.append(cls + "::" + name)
+    return out
+
+
+def _subprocess_tests(report, ws, models, changes, cmap, breaks, tests_of, set_aside, aside_cov, deadline,
+                      cache, pg, run_break, judges_for, rejudge, narrow):
+    """A test that runs the code in a child Python process is not credited with the lines it runs
+    there: the coverage map sees only the test's own process, and each break is written to the
+    private copy that children inherit. So a survivor may be noticed only by such a test, which was
+    never run against it. Every such test of the narrow set (every test file if --full) is run against
+    the survivors it has not judged yet, after screening the ones not screened yet (as the callers
+    step does). A catch rescues the verdict. No such test: nothing is screened and no report key is added."""
+    files = sorted(narrow) if narrow is not None else sorted({n.split("::", 1)[0] for n in cmap.clean})
+    by_base = {}
+    for n in cmap.clean:
+        by_base.setdefault(n.split("[", 1)[0], []).append(n)
+    sub = set()
+    for rel in files:
+        try:
+            with open(ws.path(rel), encoding="utf-8") as fh:
+                src = fh.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for qn in _subprocess_test_names(src):
+            sub.update(by_base.get(rel + "::" + qn, []))
+    sub = sorted(t for t in sub if t in cmap.clean)
+    if not sub:
+        return
+    surv = [i for i, x in enumerate(breaks) if x["status"] in ("survived", "unstable") and x["id"] in tests_of
+            and x["file"] in changes]
+    w = {"tests": len(sub), "survivors_before": len(surv), "survivors_after": len(surv), "rescued": [], "complete": True}
+    report["subprocess_check"] = w
+    wanted = {i: [t for t in judges_for(sub) if t not in breaks[i].get("results", {})] for i in surv}
+    wanted = {i: ts for i, ts in wanted.items() if ts}
+    if not wanted:
+        w["note"] = "no survivor has a subprocess test that has not judged it already"
+        return
+    screened = set(report.get("judges_screened", [])) | set((report.get("widening") or {}).get("judges_screened", []))
+    fresh = sorted({t for ts in wanted.values() for t in ts} - screened)
+    if fresh:
+        pg.phase("subprocess tests", "%d tests that run code in a child process, screened first" % len(fresh))
+        ok, acov, _ = screen_tests(ws, fresh, set_aside, list(changes), cmap.lines, deadline, cache, pg,
+                                   startup=cmap.startup, durations={t: r.get("duration", 0.0) for t, r in cmap.clean.items()},
+                                   fixed=getattr(cmap, "credit", None))
+        for rel, per in acov.items():
+            for ln, ts in per.items():
+                aside_cov.setdefault(rel, {}).setdefault(ln, set()).update(ts)
+        if not ok:      # a test not screened is not judged
+            w["complete"] = False
+            wanted = {i: [t for t in judges_for(sub) if t not in breaks[i].get("results", {}) and t not in fresh]
+                      for i in wanted}
+            wanted = {i: ts for i, ts in wanted.items() if ts}
+    for i in sorted(wanted):
+        x = breaks[i]
+        if time.perf_counter() >= deadline:
+            w["complete"] = False
+            continue
+        b, tests = tests_of[x["id"]]
+        more = wanted[i]
+        r = run_break(b, more)
+        if r["status"] == NOT_TRIED:
+            w["complete"] = False
+            continue
+        if r["status"] == "caught":
+            tests_of[x["id"]] = (b, sorted(set(tests) | set(more)))
+            breaks[i] = {**r, "rescued_by_subprocess_tests": True, "narrow_tests_run": x["tests_run"],
+                         "tests_run": x["tests_run"] + r["tests_run"]}
+            w["rescued"].append({"id": x["id"], "file": x["file"], "line": x["line"], "caught_by": r["caught_by"]})
+        elif r["status"] == "unstable" and x["status"] == "survived":
+            # the same rule as for any judge: a kill that does not repeat is "unstable", never "no test noticed"
+            breaks[i] = {**r, "unstable_by_subprocess_tests": True, "narrow_tests_run": x["tests_run"],
+                         "tests_run": x["tests_run"] + r["tests_run"], "results": {**x.get("results", {}), **r["results"]}}
+        else:
+            breaks[i] = _unreliable_merge({**x, "results": {**x.get("results", {}), **r["results"]},
+                                           "tests_run": x["tests_run"] + r["tests_run"], "subprocess_tests_run": r["tests_run"],
+                                           "subprocess_judges": sorted(set(x.get("subprocess_judges", [])) | set(more))}, r)
+    rejudge()
+    w["survivors_after"] = sum(1 for x in breaks if x["status"] in ("survived", "unstable"))
+    if not w["complete"]:
+        for i in wanted:
+            if breaks[i]["status"] in ("survived", "unstable"):
+                breaks[i]["checked_against"] = (breaks[i].get("checked_against", "") + "; " if breaks[i].get("checked_against") else "") + \
+                    "the subprocess tests could not all be checked within the budget"
+    if w["rescued"]:
+        pg.note("subprocess tests: survivors %d -> %d (rescued by tests that run code in a child process: %d)"
+                % (w["survivors_before"], w["survivors_after"], len(w["rescued"])))
+
+
 def _survivor_guard(report, ws, models, changes, cmap, breaks, files_report, set_aside, aside_cov, deadline,
                     cache, pg, judges_for, rejudge):
     """Before a "no test noticed" is reported, the tests behind it whose screening
@@ -817,6 +1083,8 @@ def _survivor_guard(report, ws, models, changes, cmap, breaks, files_report, set
             continue
         sl = models[x["file"]].stmt_start(x["line"])
         now = set(judges_for(cmap.tests_for(x["file"], sl)))
+        # a child-process judge runs the line where the coverage map cannot see it: it stays while not set aside
+        now |= {t for t in x.get("subprocess_judges", []) if t not in set_aside}
         kept = {t: o for t, o in x.get("results", {}).items() if t in now}
         if len(kept) == len(x.get("results", {})):
             continue
@@ -1411,6 +1679,9 @@ def _print_report(r, out):
     p("dyetb check: %s (%d with code) in %s (base: %s)" % (n_(changed, "changed line"), execu, n_(len(files), "file"), r["base_how"]))
     if r.get("setup"):
         p("  Setup %s" % r["setup"])
+    if (r.get("fork_server") or {}).get("dropped"):
+        p("  Fork server stopped during the check (%s); later runs started a new Python process each."
+          % r["fork_server"]["dropped"])
     if r.get("outside_source"):
         p("  %s outside the configured source paths, not checked: %s"
           % (n_(len(r["outside_source"]), "changed file is", "changed files are"), ", ".join(r["outside_source"][:5])

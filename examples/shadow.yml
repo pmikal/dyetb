@@ -1,0 +1,31 @@
+# Copy to .github/workflows/dyetb.yml after publication.
+# Pin actions to reviewed commit SHAs for production use.
+name: dyetb observation
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: pmikal/dyetb@main
+        with:
+          mode: shadow
+          budget: 5m
+          sample: '100'
+          group: observation
+          cache: 'true'
+          # Only enable detailed reports if artifact readers may see source code.
+          details: 'false'
+          # Set install to your normal CI test dependency command if needed.
+          # The command must install into the same Python as dyetb.

@@ -1,0 +1,7 @@
+{"breaks": [
+  {"file": "mod_a.py", "line": 3, "status": "not judged: a test that runs this line is unreliable"},
+  {"file": "mod_b.py", "line": 3, "status": "unstable"},
+  {"file": "mod_c.py", "line": 3, "status": "caught",
+   "caught_by": ["tests/test_mod_c.py::test_c_in_child"]}
+ ],
+ "note": "Line 3 (flag = True) of each module is run in-process only with no argument, where the in-process type test still passes. Only the child-process test of each module sees a break there. A: the child test is set aside as unreliable. B: the child test catches the break once, then passes, so the break is unstable. C: a plain child test catches it."}

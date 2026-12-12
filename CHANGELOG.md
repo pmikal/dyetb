@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- Trace candidate fixes and replay historical changes with `attribute`, `replay` and `compare`. Combine aggregate counts with `digest`.
+- Check test effectiveness with `suite`, `matrix` and `refactor`. No tests are removed.
+- Generate and replay independent expectations through a trusted adapter and a disposable Docker runner with `auto-intent`.
+- Cache format 5 invalidates earlier coverage and screening caches. Shadow mode uses automatic fork fallback by default.
+
+- Measure every PR by default, restore warm caches in shadow mode and reconcile missing head revisions against GitHub. Include setup time, mutation failure type, PR denominators and latency percentiles in daily reporting.
+- Draft independent tests using an optional external command with `propose-intent`.
+- Require a repeatable failing test during verification. Crashes, timeouts, skips and collection failures no longer verify a repair.
+
+- Observe PRs with deterministic sampling, versioned metrics and an optional detailed report. GitHub Action mode `shadow` runs without PR comments.
+- Replay independent requirements with `intent`. Review daily observations with `summary`, `feedback` and `outcome`.
+- Report internal pytest collection failures as execution errors. Add a schema version to check and verification JSON and elapsed verification time.
+
+- `dyetb check`: a survivor is also run against every other test that runs its function, so a lazy one-time initialisation credited by the coverage map to its first caller alone is no longer reported as "no test noticed" (fixture `tool/tests/lazy_case`).
+- `dyetb check`: a survivor is also run against the tests that run the code in a child Python process (they start `subprocess`/`os.system` or use `sys.executable`), which the coverage map cannot credit; such a test now notices a break it catches (fixture `tool/tests/subproc_case`).
+- `dyetb check`: a test also counts as running the code in a child process when it does so through a helper function or method in the same file (fixture `tool/tests/subproc_helper_case`).
+- `dyetb check`: a pytest crash while collecting the tests (internal error, or pytest dies) stops the check with exit 2, "could not run", and the error; before, the check went on and the test files lost in the crash were described as left out by the repo's configuration (fixture `tool/tests/collect_crash_case`).
+- `dyetb check`: the tests added to a survivor by the two steps above (other tests that run its function, and child-process tests) follow the same flaky rules as every judge: a catch that does not repeat makes the break "only in some runs", where it was "no test noticed" before; a catch whose test then fails on unchanged code sets that test aside, as before (fixture `tool/tests/subproc_flaky_case`).
+- `dyetb check`: a catching test that fails its re-run on unchanged code only when started from the fork server (it passes in a new Python process) no longer has the test set aside; the fork server is stopped for the rest of the check and the break judged again in new processes, so such suites no longer get false "no test noticed" (fixture `tool/tests/fork_case`).
+
 ## 0.1.0 (preview, not yet released)
 
 First public preview.

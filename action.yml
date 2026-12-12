@@ -33,29 +33,51 @@ inputs:
     description: >-
       "check": check the pull request (default). "warm": fill the cache for later checks, mapping and screening
       every test, with no breaks and no comment (for the warm-up workflow).
+      "shadow": measure without comments or cache writes. Upload metrics only by default.
     default: check
+  sample:
+    description: 'Shadow only. Whole percentage of PRs to measure (0-100), stable across pushes to a PR.'
+    default: "100"
+  group:
+    description: 'Shadow only. Experiment label (observation, A, B, C or D). No interventions are applied.'
+    default: observation
+  intent:
+    description: 'Shadow only. Optional project-relative JSON manifest of independent pytest expectations.'
+    default: ""
+  details:
+    description: 'Shadow only. Upload report.json separately. This can contain source code and test names.'
+    default: "false"
+  no-fork:
+    description: 'Shadow only. Use separate processes for mutations instead of automatic fork fallback.'
+    default: "false"
   feedback:
     description: >-
       "true": also post each finding as a comment on its line, inviting a thumbs-up (useful) or thumbs-down
       (not useful) reaction, and read earlier reactions into dyetb marks before checking. Off by default.
     default: "false"
   cache:
-    description: '"true": restore and save the map and screening cache with the Actions cache.'
+    description: '"true": reuse the Actions map and screening cache. Shadow restores only and never saves.'
     default: "true"
   github-token:
     description: Token used to post the comment (needs pull-requests write).
     default: ${{ github.token }}
 
 outputs:
+  status:
+    description: Observation status in shadow mode, run kind otherwise.
+    value: ${{ steps.shadow.outputs.status || steps.run.outputs.kind }}
+  metrics:
+    description: Path to metrics.json in shadow mode.
+    value: ${{ steps.shadow.outputs.metrics }}
   exit-code:
     description: dyetb's exit code (0 every break noticed, 1 findings, 2 could not run, 3 budget ran out, 4 nothing judged).
-    value: ${{ steps.run.outputs.exit-code }}
+    value: ${{ steps.shadow.outputs.exit-code || steps.run.outputs.exit-code }}
   findings:
     description: Number of findings shown.
-    value: ${{ steps.run.outputs.findings }}
+    value: ${{ steps.shadow.outputs.findings || steps.run.outputs.findings }}
   report:
     description: Path of the JSON report.
-    value: ${{ steps.run.outputs.report }}
+    value: ${{ steps.shadow.outputs.report || steps.run.outputs.report }}
 
 runs:
   using: composite
@@ -66,21 +88,74 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
 
-    - name: Install dyetb
-      shell: bash
-      run: |
-        python -m pip install --disable-pip-version-check -q "${{ github.action_path }}/tool"
-        python - <<'EOF' >> "$GITHUB_OUTPUT"
-        import sys, dyetb, hashlib, os
-        print("cache-prefix=dyetb-%s-f%s-%s-py%d.%d-%s-" % (dyetb.__version__, dyetb.CACHE_FORMAT, os.environ["RUNNER_OS"],
-              sys.version_info[0], sys.version_info[1], hashlib.sha1(os.path.normpath(os.environ["P"]).encode()).hexdigest()[:8]))
-        EOF
-      env:
-        P: ${{ inputs.path }}
+    - name: Select observations and identify the test cache
       id: setup
+      shell: bash
+      env:
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        DYETB_MODE: ${{ inputs.mode }}
+        DYETB_PATH: ${{ inputs.path }}
+        DYETB_SAMPLE: ${{ inputs.sample }}
+      run: python -I "$GITHUB_ACTION_PATH/action/shadow.py" prepare
+
+    - name: Read the warm cache for sampled observations
+      id: shadow-cache
+      if: inputs.mode == 'shadow' && inputs.cache == 'true' && steps.setup.outputs.selected == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ inputs.path }}/.dyetb/cache
+        key: ${{ steps.setup.outputs.cache-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ${{ steps.setup.outputs.cache-prefix }}
+
+    - name: Observe without posting to the pull request
+      id: shadow
+      if: inputs.mode == 'shadow'
+      shell: bash
+      env:
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        DYETB_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        DYETB_BASE: ${{ inputs.base }}
+        DYETB_PATH: ${{ inputs.path }}
+        DYETB_BUDGET: ${{ inputs.budget }}
+        DYETB_SAMPLE: ${{ inputs.sample }}
+        DYETB_GROUP: ${{ inputs.group }}
+        DYETB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        DYETB_DETAILS: ${{ inputs.details }}
+        DYETB_START: ${{ steps.setup.outputs.started }}
+        DYETB_RESTORED: ${{ steps.shadow-cache.outputs.cache-matched-key != '' }}
+        DYETB_INTENT: ${{ inputs.intent }}
+        DYETB_NO_FORK: ${{ inputs.no-fork }}
+        INSTALL: ${{ inputs.install }}
+        PYTEST_ADDOPTS: ${{ inputs.pytest-args }}
+      run: |
+        if ! python -I "$GITHUB_ACTION_PATH/action/shadow.py" >/dev/null 2>&1; then
+          echo "::error::dyetb observation failed. Check the sample, dependency setup and base ref, then reproduce locally."
+          exit 1
+        fi
+
+    - name: Upload observation metrics
+      if: always() && inputs.mode == 'shadow' && steps.shadow.outputs.directory != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.shadow.outputs.artifact }}-metrics
+        path: ${{ steps.shadow.outputs.directory }}/metrics.json
+        if-no-files-found: error
+
+    - name: Upload the detailed observation by request
+      if: always() && inputs.mode == 'shadow' && inputs.details == 'true' && steps.shadow.outputs.report != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.shadow.outputs.artifact }}-details
+        path: ${{ steps.shadow.outputs.report }}
+        retention-days: 7
+
+    - name: Install dyetb
+      if: inputs.mode != 'shadow'
+      shell: bash
+      run: python -m pip install --disable-pip-version-check -q "$GITHUB_ACTION_PATH/tool"
 
     - name: Install the project's test dependencies
-      if: inputs.install != 'none'
+      if: inputs.mode != 'shadow' && inputs.install != 'none'
       shell: bash
       working-directory: ${{ inputs.path }}
       env:
@@ -93,7 +168,7 @@ runs:
         else echo "dyetb: no requirements*.txt, pyproject.toml or setup.py in ${{ inputs.path }}; installing nothing"; fi
 
     - name: Restore the dyetb cache
-      if: inputs.cache == 'true'
+      if: inputs.mode != 'shadow' && inputs.cache == 'true'
       uses: actions/cache/restore@v4
       with:
         path: ${{ inputs.path }}/.dyetb/cache
@@ -112,6 +187,7 @@ runs:
       run: python "${{ github.action_path }}/action/feedback.py" collect
 
     - name: Run dyetb
+      if: inputs.mode != 'shadow'
       id: run
       shell: bash
       env:
@@ -151,7 +227,7 @@ runs:
       run: python "${{ github.action_path }}/action/comment.py"
 
     - name: Upload the report and logs
-      if: always()
+      if: always() && inputs.mode != 'shadow'
       uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.setup.outputs.cache-prefix }}${{ github.run_attempt }}
@@ -159,14 +235,14 @@ runs:
         if-no-files-found: warn
 
     - name: Save the dyetb cache
-      if: always() && inputs.cache == 'true' && hashFiles(format('{0}/.dyetb/cache/**', inputs.path)) != ''
+      if: always() && inputs.mode != 'shadow' && inputs.cache == 'true' && hashFiles(format('{0}/.dyetb/cache/**', inputs.path)) != ''
       uses: actions/cache/save@v4
       with:
         path: ${{ inputs.path }}/.dyetb/cache
         key: ${{ steps.setup.outputs.cache-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
 
     - name: Fail only if dyetb itself could not run
-      if: always()
+      if: always() && inputs.mode != 'shadow'
       shell: bash
       env:
         RC: ${{ steps.run.outputs.exit-code }}

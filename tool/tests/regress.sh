@@ -1,7 +1,7 @@
 #!/bin/sh
 # dyetb regression set: check fixture, flaky case, widen case, progress case, p3 six times, mutmut cross-check,
 # the monorepo case, the kept-logs/budget-cut/display-cap cases, the nothing-judged case, the order case,
-# the warm case (fixture and example p4), the collection, config, agent and new-file cases, keep fixture, audit fixture, and the five example apps.
+# the warm case (fixture and example p4), the collection, config, agent, new-file, lazy-init, subprocess, subprocess-helper, collect-crash, subprocess-flaky and fork cases, keep fixture, audit fixture, and the five example apps.
 # Usage (from the repo root): tool/tests/regress.sh [OUT]   (default regress-out)
 set -u
 OUT=${1:-regress-out}
@@ -53,5 +53,17 @@ mkdir -p $OUT/agent-case
 $RUN -v "$PWD/examples":/e:ro -v "$PWD/action":/action:ro dyetb-tool:1 python /h/check_agent_case.py /out/agent-case > $OUT/agent-case/check.txt 2>&1 || true
 mkdir -p $OUT/newfile-case
 $RUN -v "$T/fixture":/fixture:ro dyetb-tool:1 sh /h/check_newfile_case.sh /out/newfile-case > $OUT/newfile-case/check.txt 2>&1 || true
+mkdir -p $OUT/lazy-case
+$RUN dyetb-tool:1 sh /h/check_lazy_case.sh /out/lazy-case > $OUT/lazy-case/check.txt 2>&1 || true
+mkdir -p $OUT/subproc-case
+$RUN dyetb-tool:1 sh /h/check_subproc_case.sh /out/subproc-case > $OUT/subproc-case/check.txt 2>&1 || true
+mkdir -p $OUT/subproc-helper-case
+$RUN dyetb-tool:1 sh /h/check_subproc_helper_case.sh /out/subproc-helper-case > $OUT/subproc-helper-case/check.txt 2>&1 || true
+mkdir -p $OUT/collect-crash-case
+$RUN dyetb-tool:1 sh /h/check_collect_crash_case.sh /out/collect-crash-case > $OUT/collect-crash-case/check.txt 2>&1 || true
+mkdir -p $OUT/subproc-flaky-case
+$RUN dyetb-tool:1 sh /h/check_subproc_flaky_case.sh /out/subproc-flaky-case > $OUT/subproc-flaky-case/check.txt 2>&1 || true
+mkdir -p $OUT/fork-case
+$RUN dyetb-tool:1 sh /h/check_fork_case.sh /out/fork-case > $OUT/fork-case/check.txt 2>&1 || true
 TOOL=$TOOL sh tool/tests/audit_fixture_env.sh "$OUT/audit-fixture" > "$OUT/audit-fixture.log" 2>&1 || true
 echo "regression done: $OUT"

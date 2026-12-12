@@ -1,0 +1,5 @@
+{"lines": {"2": "caught", "3": "caught"},
+ "caught_by": {"2": ["tests/test_defaults.py::test_auto_start_explicit"],
+               "3": ["tests/test_defaults.py::test_auto_start_in_child"]},
+ "findings": [], "exit": 0,
+ "note": "Line 3 (flag = True) is run in-process only with no argument, where the in-process type test still passes (bool(None) is False). Only test_auto_start_in_child, which runs auto_start() in a child process, sees the break. Before the fix that child test is never run against the break (the coverage map does not see child processes), so line 3 survives: no test noticed. Line 2 is caught by test_auto_start_explicit."}

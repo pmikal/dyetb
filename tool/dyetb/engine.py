@@ -20,6 +20,7 @@ NOT_TRIED = "not tried (budget)"   # the budget ran out before this break was ju
 UNRELIABLE = "not judged: a test that runs this line is unreliable"
 ASIDE_REASON = "failed on unchanged code right after catching a break"
 MAX_ASIDE_ROUNDS = 5
+FORK_DROPPED = "fork server dropped"
 
 
 def _not_tried(n=0):
@@ -89,10 +90,13 @@ def _run_break(ws, rel, new_text, tests, set_aside, timeout_for, stop_first, dea
         if capped and run.timed_out:
             return _not_tried(len(use))
         status, killers, how = judge(run, use)
+        confirmed = []
         if status == "caught":
             flaky = _flaky_judge(ws, killers, use, set_aside, timeout_for, deadline)
             if flaky is None:
                 return _not_tried(len(use))
+            if flaky == FORK_DROPPED:      # the run itself was wrong, not the test: judge again in new processes
+                continue
             if flaky:
                 rounds += 1
                 continue
@@ -105,10 +109,16 @@ def _run_break(ws, rel, new_text, tests, set_aside, timeout_for, stop_first, dea
                 return _not_tried(len(use))
             if judge(r2, again)[0] != "caught":
                 status, how = "unstable", "caught on the first run, not on the second"
+            elif how == "fail" and all(r.returncode == 1 and not r.collect_failed and not r.missing
+                                       and not r.crashed and not r.timed_out for r in (run, r2)):
+                # Only the first catcher normally gets replayed. A second failure
+                # somewhere else does not establish that a specific test repeats.
+                confirmed = [t for t in again if all(r.tests.get(t, {}).get("outcome") == "failed"
+                                                     for r in (run, r2))]
         if status == "survived" and here():
             return {**_unreliable(here(), len(use)), "wall_s": round(run.wall, 2),
                     "results": {t: run.tests.get(t, {}).get("outcome", "not run") for t in use}}
-        return {"aside_here": here(), "status": status, "caught_by": killers, "how": how, "tests_run": len(use),
+        return {"aside_here": here(), "confirmed_catches": confirmed, "status": status, "caught_by": killers, "how": how, "tests_run": len(use),
                 "timeout_s": round(to, 1), "wall_s": round(run.wall, 2),
                 "results": {t: run.tests.get(t, {}).get("outcome", "not run") for t in use}}
 
@@ -121,16 +131,28 @@ def _unreliable(aside, n, capped=False):
 
 def _flaky_judge(ws, killers, tests, set_aside, timeout_for, deadline=None):
     """True if a catching test was set aside (it does not pass on unchanged code), False if not,
-    None if the budget cut the check short."""
+    None if the budget cut the check short, FORK_DROPPED if the test failed only because it was started
+    from the fork server (the server is then no longer used and the break must be judged again)."""
     real = [k for k in killers if not k.startswith("<")]
     check = real[:1] if real else tests
     to, capped = _cap(timeout_for(check), deadline)
     r = ws.run_pytest(nodeids=check, timeout=to, ordered=True)
     if capped and r.timed_out:
         return None
+    out = lambda run, t: "timeout" if run.timed_out else run.tests.get(t, {}).get("outcome", "not run")
+    bad = [t for t in check if out(r, t) != "passed" and t not in set_aside]
+    if bad and getattr(ws, "server", None) is not None:
+        # a test that fails on unchanged code when started from the fork server is run once more in a
+        # new Python process; if it passes there, the fork server is what fails (for example a library
+        # whose background thread does not survive fork), so it is not used for the rest of this check
+        r2 = ws.run_pytest(nodeids=check, timeout=to, ordered=True, fresh=True)
+        if not r2.timed_out and all(out(r2, t) == "passed" for t in bad):
+            ws.drop_server("%s failed on unchanged code when started from the fork server and passed in a new "
+                           "Python process" % bad[0])
+            return FORK_DROPPED
     new = False
     for t in check:
-        o = "timeout" if r.timed_out else r.tests.get(t, {}).get("outcome", "not run")
+        o = out(r, t)
         if o != "passed" and t not in set_aside:
             set_aside[t] = "%s: %s" % (ASIDE_REASON, o)
             new = True

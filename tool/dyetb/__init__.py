@@ -8,7 +8,8 @@ __version__ = "0.1.0"
 # (2: test ids from the repo root and shared coverage contexts;
 #  3: a test file's tests judge lines its import runs, where a test runs them too;
 #  4: a map entry also depends on the files its import ran and on the file list of their folders).
-CACHE_FORMAT = 4
+# 5: reject incomplete collection batches and record repeated mutation catches.
+CACHE_FORMAT = 5
 
 FOOTER = ("dyetb cannot tell whether your code does the right thing. It tells you whether "
           "your tests would notice if the code stopped doing what it does now.")

@@ -2,9 +2,13 @@
 
 **Do you even test, bro?**
 
+**Independent quality control for agent-written Python code and pytest suites.**
+
 Your tests pass. Your coverage is green. But would your tests notice if the code you just changed stopped working?
 
-dyetb finds out. It takes the lines your commit changed, breaks each one on purpose, and runs the tests that reach it. If every test still passes, it tells you: this line is unguarded, here is the break, here are the tests that missed it.
+dyetb tries small breaks on changed lines and shows which ones the tests missed. Give a finding to your coding agent, then use dyetb to check whether its new test catches that specific break. You can also replay independent requirements against the proposed code, even when every existing test passes.
+
+[Observe pull requests](OBSERVATION.md) · [Install locally](#install) · [Agent workflow](tool/README.md)
 
 A real report, from one of the small apps an AI coding agent wrote, with its tests, while dyetb was being developed: a scheduled job that emails a reminder to users whose subscription expires in 7 days. The app has no commit history, so `--all` treats every line as changed. Trimmed to one finding:
 
@@ -32,24 +36,52 @@ With the break, every reminder goes out with no subject line. Four tests run the
 
 ## Why this exists
 
-Coverage tells you which lines ran. It does not tell you whether any test would fail if those lines were wrong. That gap is where bugs live, and it gets wider when agents write the code and the tests.
+When an agent writes both the implementation and its tests, both can repeat the same mistake. A test that protects the wrong discount threshold can pass every time. We want to answer two different questions.
 
-The fix has been known for decades: mutation testing. Break the code, see if the tests notice. In practice almost nobody runs it, because classic tools break the whole codebase, take hours and hand you thousands of results to sort.
+- **Hardening.** Would a test fail if the implementation changed in a specific way?
+- **Catching.** Does the proposed code already contradict a requirement that someone specified independently?
 
-Google made it practical. They break only the lines in a code review, skip lines not worth testing, and show developers a handful of findings at a time. Developers found most of them useful. Meta went further: generate a test and keep it only if it catches a break nothing else catches.
+Mutation testing answers the first question. Google showed how to focus it on code review. Meta demonstrated how to use surviving mutations to guide test generation. For the second question, dyetb can run pytest checks supplied with an independent specification. Authors and reviewers still decide what the software should do.
 
-Neither system is public. dyetb brings both ideas to any Python repo with pytest.
+## What success looks like
+
+**Research objective only. The numbers below are placeholders. We have no measured production effect yet.**
+
+> Across X autonomous pull requests, dyetb reduced escaped regressions by X%, increased development cost by Y%, and reduced unnecessary test generation by Z%.
+
+To make that claim we need a comparison group, consistent follow-up and real outcomes. A higher mutation score alone cannot establish it. [Start collecting a baseline](OBSERVATION.md).
 
 ## What it does
 
 `dyetb check`
 Breaks only the lines your commit changed, at most one break per line. Skips lines that are not worth a test, such as logging and progress bars. Sets flaky tests aside so they cannot pretend to catch anything. Reports plain sentences, not a score.
 
+`dyetb check --tasks .dyetb/tasks` and `dyetb verify ID TEST_FILE`
+Give an agent the mutation diff, the tests that missed it and a concrete goal. Replay the proposed test twice on each version. Review why the test failed before accepting it.
+
+`dyetb observe` and `dyetb summary` (preview)
+Observe every PR and update without posting comments or changing tests. Use `dyetb reconcile` to find missing PRs and stale revisions. Rank findings using human decisions and track repairs, cost and later regressions. The [GitHub workflow](examples/shadow.yml) requires read access only.
+
+`dyetb intent requirements.json` (experimental)
+Run supplied pytest expectations twice and flag repeated assertion failures for review. [Draft independent checks from a spec](INTENT.md) with your own adapter. The default workflow makes no model calls.
+
 `dyetb keep path/to/test_new.py` (experimental)
 Keeps a new test only if it catches a break that no existing test catches. Built for agent loops: the agent writes a test, dyetb tells it whether the test earns its place and what it should aim at instead.
 
 `dyetb audit` (experimental)
 A report on the whole suite: code no test would notice breaking, tests that catch nothing or only repeat another test, flaky tests, tests that need the network or a database, and where the time goes.
+
+## From a pull request to a regression
+
+| Question | Command | Evidence |
+| --- | --- | --- |
+| Which tests catch the same breaks? | [`dyetb suite`](SUITE.md) and [`dyetb matrix`](MATRIX.md) | Repeatable catches, untested changes and redundant-test candidates on a single snapshot |
+| Does the patch contradict an independent requirement? | [`dyetb auto-intent`](AUTO_INTENT.md) | Generated pytest checks in isolated containers, with optional adjudication and mutation verification |
+| Where might an escaped bug have started? | [`dyetb attribute`](ATTRIBUTION.md) | Candidate origins from Git, confirmed incident imports and optional corrective test replay |
+| Would another version of dyetb have helped? | [`dyetb replay`](REPLAY.md) and `dyetb compare` | Matched historical changes, with lost verdicts and incomplete pairs reported separately |
+| Which tests depend on an implementation detail? | [`dyetb refactor`](MATRIX.md#review-a-refactor) | Tests that repeatedly fail on a refactor you reviewed as behaviour-preserving |
+
+These capabilities are experimental. The [observation guide](OBSERVATION.md) covers the PR, cache, nightly and daily workflows. Start with a trusted, disposable test environment. Keep the detailed evidence in the project being measured.
 
 ## What it is not
 
@@ -65,7 +97,7 @@ Early numbers, measured before release on 12 public open-source Python repos:
 - From those 262, 20 were drawn at random, at most 4 per repo, so the sample spreads across repos rather than weighting the busiest ones. Was each worth a test? Three AI reviewers per finding, by majority: 13 of 20, one short of the 14 we set as our pass mark before we started. An independent reviewer that read the source and every named test: 14. An earlier marking: 10.
 - For 18 of the 20, an agent wrote a test that passes on the real code and fails on the break. Of the other two, one test did not catch the break, and one session was stopped by an API error before it wrote a test.
 
-For comparison, Google reported 70.6 percent of Python findings productive. A small sample and an early tool, but a promising start. We publish the method and the limits along with the numbers.
+Google reported 70.6 percent productivity among Python findings that received explicit developer feedback. Our model reviews and developer votes measure different things.
 
 ## Install
 
@@ -84,6 +116,8 @@ dyetb check --budget 5m     # time limit for the whole run (see known limits)
 dyetb mark <id> not-useful  # dismiss a finding
 ```
 
+To observe without commenting, copy [the example workflow](examples/shadow.yml) and follow [the setup guide](OBSERVATION.md).
+
 A GitHub Action that runs `dyetb check` on pull requests and posts the report as a comment is described in [tool/README.md](tool/README.md#github-action).
 
 ## Status
@@ -91,6 +125,7 @@ A GitHub Action that runs `dyetb check` on pull requests and posts the report as
 Preview. `check` is the main command. `keep` and `audit` are experimental.
 
 Known limits:
+- If a catching test fails on unchanged code only under fork reuse, dyetb switches to fresh Python processes and retries the break. This costs time. Use `--no-fork` to disable reuse from the start.
 - Suites with tens of thousands of tests are slow on a cold run. A cache makes later runs faster.
 - Tests that run against an installed copy instead of the working tree are not supported.
 - `--budget` is a target, not yet a guarantee. In our 100 measured checks, 80 finished within it, 14 ran up to 10 s over and 5 ran 23 to 50 s over. One ran about an hour over: tests that depend on the order they run in made dyetb judge some breaks again and again. Each break now stops after 5 such rounds and is reported as not judged; that repo has not been measured again since.
