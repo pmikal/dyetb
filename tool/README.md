@@ -2,7 +2,7 @@
 
 `dyetb` breaks your code on purpose, one small change at a time, and tells you where no test noticed. It is for Python projects tested with pytest.
 
-> **What dyetb cannot do.** dyetb cannot tell whether your code does the right thing. It tells you whether your tests would notice if the code stopped doing what it does now.
+> **What check measures.** A mutation shows whether tests detect a specific change. To check expected behavior, supply an [independent requirement](../INTENT.md).
 
 **Status:** version 0.1.0, a preview. `dyetb check` is the main command. `dyetb keep` and `dyetb audit` are experimental.
 
@@ -218,7 +218,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: pmikal/dyetb@v0.1.0
+      - uses: pmikal/dyetb@ef73b5e3ee5b0c6a471c01f8c336b2c12047d692
         with:
           budget: 20m
 ```
@@ -278,7 +278,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - uses: pmikal/dyetb@v0.1.0
+      - uses: pmikal/dyetb@ef73b5e3ee5b0c6a471c01f8c336b2c12047d692
         with:
           mode: warm
           budget: 100m
