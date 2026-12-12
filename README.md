@@ -76,7 +76,7 @@ For example, a test can perfectly protect a 30-day refund window when the policy
 | Study | Result |
 | --- | --- |
 | 100 commits in 12 repositories | Existing tests missed **262 of 2,042** deliberate changes. Only 50 commits reached mutation execution. |
-| 75 commits in 25 other repositories | **87 of 90** reported misses survived two full-suite runs. **17 of 25** repositories passed every applicable evaluation check. |
+| 75 commits in 25 other small public repositories | **86 of 86** reported misses survived two full-suite runs. **25 of 25** repositories passed every applicable evaluation check, rechecked from scratch with no verdicts reused. |
 | Agent follow-up on 10 of those repositories | **15 of 17** selected tasks produced verified tests. The agent dismissed two with reasons. |
 
 These development runs measure detection and repair of specific mutations. **Production impact is still unknown.** [See the breakdown and proposed production study](EVALUATION.md).

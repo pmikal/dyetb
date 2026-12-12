@@ -24,23 +24,40 @@ These are model judgments. Developer acceptance remains unmeasured.
 
 ## Can we trust the selected tests?
 
-We checked three commits each in 25 other repositories with a ten-minute budget per
-commit and no cache. We compared full pytest runs twice on the original and twice on
+The sample is 25 small public Python repositories, separate from the 12 above, each with 50 to
+2,000 tests and a suite under three minutes. We checked three commits each with a ten-minute
+budget per commit and no cache. We compared full pytest runs twice on the original and twice on
 the mutated code. A new failure or collection error counted against a reported miss.
 
-| Check | Result after three test selection fixes |
+**Final run.** Every check was run again from scratch on the final tool. No verdict was reused.
+
+| Check | Result |
+| --- | ---: |
+| Reported misses with no new full-suite failure | 86/86 |
+| Sampled catches reproduced by the named test | 194/194 |
+| Collection count matched plain pytest with each subproject's own pytest settings | 44/44 |
+| No crash, consistent exit status and within budget where assessed | 74/74 |
+| Repositories passing all applicable checks | 25/25 |
+
+**First run**, after three test selection fixes, for comparison:
+
+| Check | Result |
 | --- | ---: |
 | Reported misses with no new full-suite failure | 87/90 |
 | Sampled catches reproduced by the named test | 159/159 |
-| Collection count matched plain pytest where comparable | 36/44 |
+| Collection count matched the test selection in each repository's CI | 36/44 |
 | No crash, consistent exit status and within budget where assessed | 74/74 |
 | Repositories passing all applicable checks | 17/25 |
 
-The same repositories informed the fixes. Before them, 86 of 101 reported misses
-held up. The finding set changed as test selection improved. Unchanged findings
-reused earlier checks. Unstable results were tracked separately. The three remaining
-false misses were in one async suite. A later fork fallback is outside this measurement.
-**87/90 measures agreement with the full suite, not detection of real bugs.**
+Between the two runs: three more fixes (a pytest crash during collection is "could not run",
+non-repeating catches are "unstable", and tests that fail only when forked are run in new
+processes), collection compared with the repository's own pytest settings instead of CI-only
+options, and no verdicts reused.
+
+The same repositories informed the fixes. Before any fix, 86 of 101 reported misses held up.
+The finding set changed as test selection improved. Unstable results were tracked separately.
+These are 25 small repositories, not a held-out sample.
+**86/86 measures agreement with the full suite, not detection of real bugs.**
 
 For a separate agent exercise we selected up to two full-suite-confirmed misses per
 repository from the initial run. Across ten repositories, fresh Haiku sessions
