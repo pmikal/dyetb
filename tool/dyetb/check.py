@@ -314,7 +314,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 wide = [f for f in wide if f in collectable]
                 # never silently: each test file left out, and why
                 blind = set(getattr(graph, "blind", []))
-                uncollected = [dict(file=f, **_why_uncollected(f, got.get("failed") or {}, ws.config)) for f in dropped if f not in blind]
+                uncollected = [dict(file=f, **_why_uncollected(f, got.get("failed") or {}, ws.config, ws.root)) for f in dropped if f not in blind]
                 report["selection_not_collected"] = uncollected
                 report["selection_not_collected_by_repo_config"] = [x["file"] for x in uncollected if x["kind"] == "config"]
                 if uncollected:
@@ -1447,6 +1447,75 @@ UNCOLLECTED = "not judged: a test file that imports this code failed to collect"
 CONFIG_EXCLUDED = ("not collected by the repo's pytest configuration (testpaths, python_files, norecursedirs "
                    "or collect_ignore)")
 ROOTS_EXCLUDED = "under none of the test roots in the dyetb configuration (%s)"
+DEFAULT_EXCLUDED = "not collected: pytest's default (norecursedirs) leaves out the folder %s/"
+# pytest's own norecursedirs when the repo sets none (a repo's setting replaces this list)
+PYTEST_DEFAULT_NORECURSE = ("*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}")
+
+
+def _repo_sets_norecursedirs(root):
+    """Whether the pytest configuration in folder `root` sets norecursedirs: True, False, or None when the
+    folder holds no pytest configuration. pytest takes the first of pytest.ini, pyproject.toml (with a pytest
+    table), tox.ini ([pytest]), setup.cfg ([tool:pytest])."""
+    import configparser
+    ini = os.path.join(root, "pytest.ini")
+    if os.path.isfile(ini):
+        cp = configparser.ConfigParser(interpolation=None)
+        try:
+            cp.read(ini)
+        except configparser.Error:
+            return True          # cannot tell: never blame pytest's defaults
+        return cp.has_option("pytest", "norecursedirs")
+    pp = os.path.join(root, "pyproject.toml")
+    if os.path.isfile(pp):
+        try:
+            try:
+                import tomllib
+            except ImportError:      # Python 3.10
+                tomllib = None
+            if tomllib is not None:
+                with open(pp, "rb") as fh:
+                    tool = tomllib.load(fh).get("tool", {}).get("pytest")
+                if isinstance(tool, dict):
+                    opts = tool.get("ini_options", tool)
+                    return "norecursedirs" in opts
+            else:
+                txt = open(pp, encoding="utf-8").read()
+                if re.search(r"^\[tool\.pytest(\.ini_options)?\]", txt, re.M):
+                    return bool(re.search(r"^\s*norecursedirs\s*=", txt, re.M))
+        except (OSError, ValueError):
+            return True
+    return _repo_sets_norecursedirs_cfg(root)
+
+
+def _repo_sets_norecursedirs_cfg(root):
+    import configparser
+    for name, sect in (("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
+        f = os.path.join(root, name)
+        if os.path.isfile(f):
+            cp = configparser.ConfigParser(interpolation=None)
+            try:
+                cp.read(f)
+            except configparser.Error:
+                return True
+            if cp.has_section(sect):
+                return cp.has_option(sect, "norecursedirs")
+    return None
+
+
+def _default_norecurse_dir(f, root):
+    """The folder of test file `f` that pytest's default norecursedirs leaves out, or None. The pytest
+    configuration that counts is the nearest one above that folder (a subproject's own, in a monorepo);
+    when it sets norecursedirs, its own setting decides and this returns None."""
+    import fnmatch
+    parts = f.split("/")[:-1]
+    for i, d in enumerate(parts):
+        if any(fnmatch.fnmatch(d, pat) for pat in PYTEST_DEFAULT_NORECURSE):
+            for j in range(i, -1, -1):
+                sets = _repo_sets_norecursedirs(os.path.join(root, *parts[:j]))
+                if sets is not None:
+                    return None if sets else "/".join(parts[:i + 1])
+            return "/".join(parts[:i + 1])
+    return None
 
 
 def _attach_tasks(report, root, tasks_dir):
@@ -1479,7 +1548,7 @@ def _attach_tasks(report, root, tasks_dir):
         report["tasks"] = {"dir": os.path.abspath(tasks_dir), "written": len(built)}
 
 
-def _why_uncollected(f, failed, cfg=None):
+def _why_uncollected(f, failed, cfg=None, root=None):
     """Why test file `f` was not collected: under none of the configured test roots; the collection
     error pytest gave for it (or for a folder or conftest.py over it); else the repo's pytest
     configuration left it out. Only "error" blocks judging."""
@@ -1490,6 +1559,9 @@ def _why_uncollected(f, failed, cfg=None):
         k = "/".join(parts[:i]) or "."
         if k in failed:
             return {"kind": "error", "reason": failed[k]}
+    d = _default_norecurse_dir(f, root) if root else None
+    if d is not None:      # report text only: still kind "config" (left out on purpose, never an error)
+        return {"kind": "config", "by": "pytest_default", "reason": DEFAULT_EXCLUDED % d}
     return {"kind": "config", "reason": CONFIG_EXCLUDED}
 
 
@@ -1706,11 +1778,13 @@ def _print_report(r, out):
     if nu:
         kinds = {}
         for x in nu:
-            kinds[x["kind"]] = kinds.get(x["kind"], 0) + 1
+            k = "default" if x.get("by") == "pytest_default" else x["kind"]
+            kinds[k] = kinds.get(k, 0) + 1
         p("  %s that import%s the changed code %s not collected (%s; listed below)"
           % (n_(len(nu), "test file"), "s" if len(nu) == 1 else "", "was" if len(nu) == 1 else "were",
              "; ".join(w for w in ("%d with a collection error" % kinds["error"] if kinds.get("error") else "",
                                    "%d left out by the repo's pytest configuration" % kinds["config"] if kinds.get("config") else "",
+                                   "%d left out by pytest's default (norecursedirs)" % kinds["default"] if kinds.get("default") else "",
                                    "%d under none of the configured test roots" % kinds["roots"] if kinds.get("roots") else "")
                        if w)))
     if cnt.get("not_judged_uncollected"):

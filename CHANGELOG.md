@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `dyetb check`: a test file left out by pytest's own default norecursedirs (for example `build/`) is reported as "pytest's default (norecursedirs)", and as the repo's pytest configuration only when the repo set it. Report text only (fixture `tool/tests/norecurse_case`).
 - `dyetb check`: in the wider check, a survivor whose new catch does not repeat is "unstable", never "no test noticed", the same rule as for every other judge (fixture `tool/tests/widen_flaky_case`).
 - Trace candidate fixes and replay historical changes with `attribute`, `replay` and `compare`. Combine aggregate counts with `digest`.
 - Check test effectiveness with `suite`, `matrix` and `refactor`. No tests are removed.

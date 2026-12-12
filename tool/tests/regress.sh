@@ -65,6 +65,8 @@ mkdir -p $OUT/subproc-flaky-case
 $RUN dyetb-tool:1 sh /h/check_subproc_flaky_case.sh /out/subproc-flaky-case > $OUT/subproc-flaky-case/check.txt 2>&1 || true
 mkdir -p $OUT/widen-flaky-case
 $RUN dyetb-tool:1 sh /h/check_widen_flaky_case.sh /out/widen-flaky-case > $OUT/widen-flaky-case/check.txt 2>&1 || true
+mkdir -p $OUT/norecurse-case
+$RUN dyetb-tool:1 sh /h/check_norecurse_case.sh /out/norecurse-case > $OUT/norecurse-case/check.txt 2>&1 || true
 mkdir -p $OUT/fork-case
 $RUN dyetb-tool:1 sh /h/check_fork_case.sh /out/fork-case > $OUT/fork-case/check.txt 2>&1 || true
 TOOL=$TOOL sh tool/tests/audit_fixture_env.sh "$OUT/audit-fixture" > "$OUT/audit-fixture.log" 2>&1 || true

@@ -1,0 +1,6 @@
+[project]
+name = "nrpkg"
+version = "0"
+
+[tool.pytest.ini_options]
+norecursedirs = ["legacy"]

@@ -1,0 +1,5 @@
+{"default": {"file": "build/test_calc_extra.py", "kind": "config",
+             "reason": "not collected: pytest's default (norecursedirs) leaves out the folder build/"},
+ "repo_set": {"file": "legacy/test_calc_old.py", "kind": "config",
+              "reason": "not collected by the repo's pytest configuration (testpaths, python_files, norecursedirs or collect_ignore)"},
+ "note": "default: the repo sets no norecursedirs, so pytest's own default leaves out build/. repo_set: the repo sets norecursedirs = [\"legacy\"], so the repo's configuration leaves out legacy/."}
