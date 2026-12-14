@@ -58,7 +58,7 @@ class ShadowTests(unittest.TestCase):
             data = dict(line.split("=", 1) for line in self.outputs.read_text().splitlines())
             py = f"{sys.version_info.major}.{sys.version_info.minor}"
             self.assertEqual(data["cache-prefix"],
-                             f"dyetb-{shadow.__version__}-f{shadow.CACHE_FORMAT}-Linux-py{py}-3a52ce78-")
+                             f"dyetb-{shadow.KEY_SEED}-f{shadow.CACHE_FORMAT}-Linux-py{py}-3a52ce78-")
             self.assertEqual(data["selected"], selected)
 
     def test_excluded_pr_skips_install_and_still_records_metrics(self):

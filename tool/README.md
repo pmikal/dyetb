@@ -258,7 +258,7 @@ The JSON report, the text report, dyetb's progress log and, after a failure, dye
 
 **The base.** On a pull request, the default base is the first parent of the merge commit that `actions/checkout` checks out. The event's `base.sha` is not used, because GitHub does not update it when the base branch moves, while the merge commit already contains the newer base. Diffing against the old sha would count the base branch's newer changes as part of the pull request.
 
-**Cache.** The map and the screening results are kept with the Actions cache. The key is dyetb's version and cache format, the OS, the Python version, the path and the run, and a run restores the newest earlier cache for the same prefix. A pull request run restores its own pull request's cache first, then the base branch's. Entries are keyed on file content, so a new commit redoes only what its changes touch:
+**Cache.** The map and the screening results are kept with the Actions cache. The key is dyetb's cache format, the OS, the Python version, the path and the run, not dyetb's version (see "Cache compatibility" below), and a run restores the newest earlier cache for the same prefix. A pull request run restores its own pull request's cache first, then the base branch's. Entries are keyed on file content, so a new commit redoes only what its changes touch:
 - test files that ran a changed file are mapped again;
 - tests whose own files changed are screened again.
 
@@ -321,6 +321,18 @@ jobs:
 The state is the line `Cache: ...` in the text report and `cache_state` in the JSON, and the Action's comment and shadow records carry it too. With a cold or partial cache and nothing judged, the first line says so: `dyetb check: cold cache, nothing judged. This is not "no weak tests": ...`. That is what a pull request run sees before the first complete warm-up: it spends its budget building the map and judges nothing.
 
 **Save before the limit.** A warm-up that ends on its budget keeps its progress. Every test file mapped and every screening run finished is in the cache, and the next warm-up continues from there. That only helps if the cache is saved, and the save is a step after dyetb in the same job. So `dyetb warm` stops its work `--stop-before` before the budget ends: by default 10% of the budget, given in minutes (`--stop-before 20`) or with a unit (`--stop-before 90s`). It then exits 3 and says it stopped early so the cache can be saved. Give the job a `timeout-minutes` above the budget plus setup. GitHub-hosted jobs stop at 360 minutes, and a job cancelled at its time limit runs no save step. With the example's 300-minute manual budget, the work stops by 270 minutes. A pytest run the stop cuts short loses only its own batch, at most 20 test files. `dyetb check` has the same option and keeps its small margin by default (2% of the budget, 1 to 30 s).
+
+**Cache compatibility.** A new dyetb version, or another commit of it, reuses an existing cache unless the cache format changed. At start-up, every `dyetb check` and `dyetb warm` says which, in one line:
+- `cache reused: <dir> (cache format 5, the same Python and installed packages)`, naming the dyetb that wrote it when that differs;
+- `cache empty: nothing stored at <dir> yet`;
+- `cache discarded: the cache at <dir> is not reused, because ...`, with the reason.
+
+The reason appears again in the warm-up summary and on the check's `Cache:` line, and in the JSON as `cache.reuse`. A cache is not reused when one of these changed:
+- the cache format, a number dyetb raises when what a cache entry means changes (the release notes say when);
+- the Python build (`sys.version`);
+- the installed packages, by name and version. This includes test dependencies and plugins, and the project itself when it is installed. dyetb's own package is left out.
+
+The line names the packages that changed. The discarded entries stay on disk, and going back to the earlier Python or packages reuses them. Each cache folder records the format, Python and packages of every environment that used it in `cache-info.json`. Within one environment, entries are keyed on file content (next paragraph), so a changed file redoes only what it touches. The Action's cache key leaves out dyetb's version for the same reason: a new release restores the cache already saved.
 
 **Sizing the first warm-up.** Right after collection, `dyetb warm` prints an estimate, labelled as one, of how long a cold warm-up takes, and the files expected to be slowest. Before any test has run, only counts are known: test files, tests, and how long collection took (each pytest run of the map imports its test files again). So the first estimate is a range, for tests of 0.1 s and of 1 s each. Where the cache has times measured on an earlier warm-up, it adds an estimate from those, and ranks the slowest files by measured time, or by test count times the measured time per test. Once the first batches are mapped, a measured estimate follows: the time per test and the start-up per run measured in this run, projected over the whole warm-up, mapping and screening. Screening runs every test three times, one process at a time, so on a large suite it can take longer than the map. To size a runner and budget before the first night, run `dyetb warm --budget 10m` once and read the measured estimate. The report's `warm_estimate` holds the first estimate.
 

@@ -93,14 +93,10 @@ class Meter:
 
 
 def state_key(root):
+    from .xcache import _dist_lines, key_prefix      # no dyetb version in the key (xcache.py)
     h = hashlib.sha256()
-    h.update(("dyetb %s/%d|py %s|" % (__version__, CACHE_FORMAT, sys.version)).encode())
-    try:
-        from importlib import metadata
-        dists = sorted("%s==%s" % (d.metadata["Name"], d.version) for d in metadata.distributions())
-    except Exception:  # noqa: BLE001
-        dists = []
-    h.update("\n".join(dists).encode())
+    h.update(key_prefix().encode())
+    h.update("\n".join(_dist_lines()).encode())
     for dirpath, dirnames, files in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in IGNORE_DIRS and d != ".dyetb" and not d.startswith("."))
         for f in sorted(files):

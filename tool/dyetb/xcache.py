@@ -42,15 +42,117 @@ from .workspace import IGNORE_DIRS
 CONFIG_FILES = ("pyproject.toml", "setup.cfg", "pytest.ini", "tox.ini")
 
 
-def env_key():
-    h = hashlib.sha256(("dyetb %s/%d|py %s|" % (__version__, CACHE_FORMAT, sys.version)).encode())
+# The cache key once held dyetb's version. It no longer depends on it: a new dyetb reuses a cache
+# unless CACHE_FORMAT changed (bump it whenever what a cache entry means changes). The key keeps
+# this fixed text where the version was, so caches written by dyetb 0.1.0 keep their keys.
+KEY_SEED = "0.1.0"
+SELF = "dyetb"
+INFO = "cache-info.json"     # in the cache folder: what each environment that used it was keyed on
+
+
+def packages():
+    """{name: version} of the installed distributions, dyetb itself left out (so neither a new
+    dyetb version nor a new commit of it changes the key)."""
     try:
         from importlib import metadata
-        dists = sorted("%s==%s" % (d.metadata["Name"], d.version) for d in metadata.distributions())
+        out = {}
+        for d in metadata.distributions():
+            name = d.metadata["Name"]
+            if name:
+                out[name] = d.version
+        return out
     except Exception:  # noqa: BLE001
-        dists = []
-    h.update("\n".join(dists).encode())
+        return {}
+
+
+def _dist_lines():
+    """The installed distributions as the key has always listed them (duplicates kept), with
+    dyetb's own version replaced by KEY_SEED."""
+    try:
+        from importlib import metadata
+        return sorted("%s==%s" % (d.metadata["Name"], KEY_SEED if str(d.metadata["Name"]).lower() == SELF else d.version)
+                      for d in metadata.distributions())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def key_prefix():
+    return "dyetb %s/%d|py %s|" % (KEY_SEED, CACHE_FORMAT, sys.version)
+
+
+def env_key():
+    h = hashlib.sha256(key_prefix().encode())
+    h.update("\n".join(_dist_lines()).encode())
     return h.hexdigest()[:24]
+
+
+def cache_info():
+    """What a cache is keyed on, as recorded next to it."""
+    return {"format": CACHE_FORMAT, "python": sys.version, "packages": {n: v for n, v in packages().items()
+                                                                       if n.lower() != SELF},
+            "dyetb": __version__, "env_key": env_key()}
+
+
+def reuse(cache_base):
+    """Whether this run reuses the cache at cache_base, and why: (verdict, sentence, details).
+    verdict: "reused", "empty" or "discarded". A cache written for another key is kept on disk
+    (another job may still use it) but not read."""
+    import time
+    cur = cache_info()
+    xd = os.path.join(cache_base, "xc")
+    mine = os.path.isdir(os.path.join(xd, cur["env_key"]))
+    others = sorted(d for d in (os.listdir(xd) if os.path.isdir(xd) else []) if d != cur["env_key"])
+    try:
+        with open(os.path.join(cache_base, INFO)) as fh:
+            seen = json.load(fh).get("environments") or {}
+    except (OSError, ValueError, AttributeError):
+        seen = {}
+    # the record to explain a discard by: the latest environment with this cache format, else the latest
+    hist = sorted(seen.values(), key=lambda e: e.get("updated", 0), reverse=True)
+    prev = seen.get(cur["env_key"]) or next((e for e in hist if e.get("format") == CACHE_FORMAT), None) \
+        or (hist[0] if hist else None)
+    det = {"cache_dir": cache_base, "format": CACHE_FORMAT, "env_key": cur["env_key"], "previous": None}
+    if prev:
+        det["previous"] = {k: prev.get(k) for k in ("format", "dyetb", "env_key", "updated")}
+    if mine:
+        by = prev.get("dyetb") if prev and prev.get("env_key") == cur["env_key"] else None
+        verdict, msg = "reused", "cache reused: %s (cache format %d, the same Python and installed packages%s)" % (
+            cache_base, CACHE_FORMAT, "; written by dyetb %s, this is dyetb %s" % (by, __version__) if by and by != __version__ else "")
+    elif not others:
+        verdict, msg = "empty", "cache empty: nothing stored at %s yet" % cache_base
+    else:
+        why = []
+        if prev and prev.get("env_key") != cur["env_key"]:
+            if prev.get("format") != CACHE_FORMAT:
+                why.append("it was written in cache format %s and this dyetb reads format %d" % (prev.get("format"), CACHE_FORMAT))
+            if prev.get("python") != cur["python"]:
+                why.append("it was written with Python %s and this run uses %s" % (
+                    (prev.get("python") or "?").split()[0], sys.version.split()[0]) if (prev.get("python") or "").split()[:1]
+                    != sys.version.split()[:1] else "it was written with another build of Python %s" % sys.version.split()[0])
+            a, b = prev.get("packages") or {}, cur["packages"]
+            ch = ["%s %s -> %s" % (n, a[n], b[n]) for n in sorted(set(a) & set(b)) if a[n] != b[n]]
+            ch += ["%s %s added" % (n, b[n]) for n in sorted(set(b) - set(a))]
+            ch += ["%s %s removed" % (n, a[n]) for n in sorted(set(a) - set(b))]
+            if ch:
+                why.append("the installed packages changed (%s%s)" % (", ".join(ch[:5]), " and %d more" % (len(ch) - 5) if len(ch) > 5 else ""))
+            det["changed_packages"] = ch
+        if not why:
+            why.append("it was written by an older dyetb, or with a Python or installed packages this run does not have "
+                       "(no record of which)")
+        verdict, msg = "discarded", "cache discarded: the cache at %s is not reused, because %s. It is kept on disk; this run starts empty" % (
+            cache_base, "; and ".join(why))
+        det["why"] = why
+    det["verdict"] = verdict
+    try:
+        os.makedirs(cache_base, exist_ok=True)
+        tmp = os.path.join(cache_base, "%s.%d.tmp" % (INFO, os.getpid()))
+        seen[cur["env_key"]] = {**cur, "updated": time.time()}
+        with open(tmp, "w") as fh:
+            json.dump({"environments": seen, "latest": cur["env_key"]}, fh)
+        os.replace(tmp, os.path.join(cache_base, INFO))
+    except OSError:
+        pass
+    return verdict, msg, det
 
 
 class XCache:

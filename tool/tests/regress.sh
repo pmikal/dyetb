@@ -1,7 +1,7 @@
 #!/bin/sh
 # dyetb regression set: check fixture, flaky case, widen case, progress case, p3 six times, mutmut cross-check,
 # the monorepo case, the kept-logs/budget-cut/display-cap cases, the nothing-judged case, the order case,
-# the warm case (fixture and example p4), the collection, config, agent, new-file, lazy-init, subprocess, subprocess-helper, collect-crash, subprocess-flaky, widen-flaky, norecurse, warm-progress, parallel, shard, estimate, defer, stop, cache-state and fork cases, keep fixture, audit fixture, and the five example apps.
+# the warm case (fixture and example p4), the collection, config, agent, new-file, lazy-init, subprocess, subprocess-helper, collect-crash, subprocess-flaky, widen-flaky, norecurse, warm-progress, parallel, shard, estimate, defer, stop, cache-state, cache-compat and fork cases, keep fixture, audit fixture, and the five example apps.
 # Usage (from the repo root): tool/tests/regress.sh [OUT]   (default regress-out)
 # DYETB_JOBS, when set, is passed to every run (mapping worker processes; compare_regress.py
 # compares two outputs, e.g. DYETB_JOBS=1 against DYETB_JOBS=4).
@@ -83,6 +83,8 @@ mkdir -p $OUT/stop-case
 $RUN dyetb-tool:1 sh /h/check_stop_case.sh /out/stop-case > $OUT/stop-case/check.txt 2>&1 || true
 mkdir -p $OUT/cache-state-case
 $RUN -v "$PWD/action":/action:ro dyetb-tool:1 sh /h/check_cache_state_case.sh /out/cache-state-case > $OUT/cache-state-case/check.txt 2>&1 || true
+mkdir -p $OUT/cache-compat-case
+$RUN dyetb-tool:1 sh /h/check_cache_compat_case.sh /out/cache-compat-case > $OUT/cache-compat-case/check.txt 2>&1 || true
 mkdir -p $OUT/fork-case
 $RUN dyetb-tool:1 sh /h/check_fork_case.sh /out/fork-case > $OUT/fork-case/check.txt 2>&1 || true
 TOOL=$TOOL sh tool/tests/audit_fixture_env.sh "$OUT/audit-fixture" > "$OUT/audit-fixture.log" 2>&1 || true

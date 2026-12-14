@@ -56,8 +56,15 @@ def _cache_state(minfo, cache):
     return {**st, "mapped_earlier": have, "needed": total, "unit": unit}
 
 
-def _cache_line(cs):
-    """One line for the cache state (every check result has it)."""
+def _cache_line(cs, reuse=None):
+    """One line for the cache state (every check result has it), and why a stored cache was not reused."""
+    line = _cache_line_(cs)
+    if reuse and reuse.get("verdict") == "discarded":
+        line += " The stored cache was discarded: %s." % "; and ".join(reuse.get("why") or [])
+    return line
+
+
+def _cache_line_(cs):
     s = cs.get("state")
     if s == "off":
         return "Cache: off (--no-cache): everything was mapped in this run."
@@ -296,7 +303,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                        "nothing_judged": "no changed Python lines outside tests"})
         report["cache_state"] = {"state": "not needed", "why": "no changed Python lines, so no test was run"}
         print("dyetb check: no changed Python lines outside tests (base: %s, %s)." % (base_ref, how), file=out)
-        print("  " + _cache_line(report["cache_state"]), file=out)
+        print("  " + _cache_line(report["cache_state"], (report.get("cache") or {}).get("reuse")), file=out)
         if report.get("outside_source"):
             print("  %d changed .py file%s outside the source paths in %s, not checked: %s."
                   % (len(report["outside_source"]), "" if len(report["outside_source"]) == 1 else "s", cfg.where,
@@ -376,6 +383,9 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                                 " and %d more" % (len(wst["deferred"]) - 5) if len(wst["deferred"]) > 5 else ""))
             if paths:
                 lines.append("  Time of every test file: %s." % paths[min(1, len(paths) - 1)])
+        ru = (report.get("cache") or {}).get("reuse") or {}
+        if ru.get("verdict") == "discarded":
+            lines.append("  The stored cache was discarded at start-up: %s." % "; and ".join(ru.get("why") or []))
         report["warm"] = {k: wst.get(k) for k in ("complete", "map", "screening", "estimate_s", "estimate_basis", "deferred")}
         if cache is not None and cache.dir:
             warmstatus.write_status(os.path.dirname(cache.dir), os.path.basename(cache.dir)
@@ -392,7 +402,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         if msg and not warm:
             report.setdefault("cache_state", {"state": None})
             first = _cache_first_line(report)
-            msg = ((first + "\n") if first else "") + msg + "\n  " + _cache_line(report["cache_state"])
+            msg = ((first + "\n") if first else "") + msg + "\n  " + _cache_line(report["cache_state"], (report.get("cache") or {}).get("reuse"))
         if msg:
             print(msg, file=out)
             if note:
@@ -415,6 +425,11 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         t_mark = time.perf_counter()
         cache = Cache(cache_dir or os.path.join(root, ".dyetb", "cache"), state_key(ws.root), enabled=use_cache)
         report["cache"] = {"dir": cache.dir, "enabled": bool(cache.dir)}
+        if cache.dir:
+            # reused or discarded, and why, said at start-up (xcache.reuse)
+            from .xcache import reuse
+            verdict, why_msg, report["cache"]["reuse"] = reuse(os.path.dirname(cache.dir))
+            pg.note(why_msg)
         # the cross-commit cache rides on the per-commit one (off with --no-cache)
         cache.xc = XCache(cache_dir or os.path.join(root, ".dyetb", "cache"), ws.root, enabled=use_cache and not full and cross_commit)
         cache.from_xc = set()
@@ -2040,7 +2055,7 @@ def _print_report(r, out):
     if first:
         p(first)
     p("dyetb check: %s (%d with code) in %s (base: %s)" % (n_(changed, "changed line"), execu, n_(len(files), "file"), r["base_how"]))
-    p("  " + _cache_line(r.get("cache_state") or {"state": None}))
+    p("  " + _cache_line(r.get("cache_state") or {"state": None}, (r.get("cache") or {}).get("reuse")))
     if r.get("setup"):
         p("  Setup %s" % r["setup"])
     if (r.get("fork_server") or {}).get("dropped"):

@@ -10,7 +10,8 @@ import time
 
 TOOL = Path(__file__).resolve().parents[1] / "tool"
 sys.path.insert(0, str(TOOL))
-from dyetb import CACHE_FORMAT, __version__
+from dyetb import CACHE_FORMAT
+from dyetb.xcache import KEY_SEED
 from dyetb.observe import digest, selected
 
 
@@ -61,7 +62,8 @@ def prepare():
     path = os.path.normpath(env["DYETB_PATH"])
     suffix = hashlib.sha1(path.encode()).hexdigest()[:8]
     version = f"{sys.version_info.major}.{sys.version_info.minor}"
-    prefix = f"dyetb-{__version__}-f{CACHE_FORMAT}-{env['RUNNER_OS']}-py{version}-{suffix}-"
+    # KEY_SEED, not dyetb's version: a new dyetb restores the cache unless the cache format changed
+    prefix = f"dyetb-{KEY_SEED}-f{CACHE_FORMAT}-{env['RUNNER_OS']}-py{version}-{suffix}-"
     sampled = env["DYETB_MODE"] == "shadow" and selected(*selection(env))
     output(cache_prefix=prefix, selected=str(sampled).lower(), started=started)
 
