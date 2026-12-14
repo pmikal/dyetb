@@ -15,11 +15,13 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from . import CACHE_FORMAT, __version__
 from .covmap import CovMap, credit_collect, read_lines
-from .workspace import IGNORE_DIRS
+from .workspace import IGNORE_DIRS, default_jobs
 
 CONFIG_FILES = ("pyproject.toml", "setup.cfg", "pytest.ini", "tox.ini")
 
@@ -67,6 +69,7 @@ class Meter:
         self.done = done
         self.last_t = time.perf_counter()
         self.next = self._next(done)
+        self._lock = threading.Lock()
 
     def _next(self, done):
         if not self.total:
@@ -74,6 +77,10 @@ class Meter:
         return (int(done / self.total / self.STEP + 1e-9) + 1) * self.STEP
 
     def update(self, done, force=False):
+        with self._lock:
+            self._update(done, force)
+
+    def _update(self, done, force):
         done = min(max(done, self.done), self.total)
         self.done = done
         now = time.perf_counter()
@@ -146,9 +153,10 @@ class Cache:
             return
         os.makedirs(self.dir, exist_ok=True)
         p = self._path(kind, parts)
-        with open(p + ".tmp", "w") as fh:
+        tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())     # writers in parallel never share one
+        with open(tmp, "w") as fh:
             json.dump(value, fh)
-        os.replace(p + ".tmp", p)
+        os.replace(tmp, p)
 
 
 COPY = "@dyetb-copy@"
@@ -165,9 +173,86 @@ def mods_in(ws, mods):
     return {n: (ws.root + f[len(COPY):] if f and f.startswith(COPY) else f) for n, f in mods.items()}
 
 
+MAX_BATCH = 20     # test files in one pytest run of the map: a run the budget cuts short loses at most this many
+
+
 def _batches(files, n_batches):
+    n_batches = max(n_batches, -(-len(files) // MAX_BATCH))
     size = max(1, -(-len(files) // n_batches))
     return [files[i:i + size] for i in range(0, len(files), size)]
+
+
+def map_digest(cm):
+    """A digest of what a map says to a check: which tests run which lines (import-time lines already
+    credited), test outcomes, and lines run only at import; no timings. Equal maps have equal digests,
+    however they were built (one worker or several, in one run or resumed). Which test file's
+    collection first imported a module depends on how files were batched, so that bookkeeping
+    (cm.collect) is left out: it only feeds the crediting, which is already in `lines`."""
+    obj = {"clean": {n: v.get("outcome") for n, v in cm.clean.items()},
+           "lines": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in cm.lines.items()},
+           "import_only": {r: sorted(v) for r, v in cm.import_only.items() if v}}
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def run_batches(ws, todo, run_one, progress=None):
+    """Run run_one(w, i) for each batch index in `todo`, on up to ws.jobs worker processes at once
+    (default: the CPUs), each worker in its own copy of the repo (Workspace.clone), so tests that
+    write files in the repo do not meet. Batches start in the order given. run_one returns its
+    result, or None when the budget had no time for it, or ("timed out",) when it was cut short; after
+    a cut no further batch starts. Returns {i: result}. With one job (or one batch) everything
+    runs in order in ws itself, as before."""
+    jobs = min(ws.jobs or default_jobs(), len(todo))
+    out = {}
+    if jobs <= 1:
+        for i in todo:
+            r = run_one(ws, i)
+            out[i] = r
+            if r is None or isinstance(r, tuple):
+                break
+        return out
+    pool_ws = ws.__dict__.setdefault("_workers", [])     # clones, kept for later maps of this run
+    lock, stop = threading.Lock(), threading.Event()
+
+    def take():
+        # the main copy is worker 0; a clone is made the first time one more is needed
+        with lock:
+            if not ws.__dict__.get("_main_busy"):
+                ws._main_busy = True
+                return ws
+            for x in pool_ws:
+                if not x._busy:
+                    x._busy = True
+                    return x
+            w = ws.clone(len(pool_ws) + 1)
+            w._busy = True
+            pool_ws.append(w)
+            return w
+
+    def give(w):
+        with lock:
+            if w is ws:
+                ws._main_busy = False
+            else:
+                w._busy = False
+
+    def task(i):
+        if stop.is_set():
+            return
+        w = take()
+        try:
+            r = run_one(w, i)
+        finally:
+            give(w)
+        out[i] = r
+        if r is None or isinstance(r, tuple):
+            stop.set()
+
+    if progress is not None:
+        progress.note("running %d batches on %d worker processes, each in its own copy of the repo" % (len(todo), jobs))
+    with ThreadPoolExecutor(max_workers=jobs) as ex:
+        for f in [ex.submit(task, i) for i in todo]:
+            f.result()
+    return out
 
 
 def map_files(ws, test_files, measured, deadline, cache, progress, label="coverage map", n_batches=8, xc=None):
@@ -184,35 +269,48 @@ def map_files(ws, test_files, measured, deadline, cache, progress, label="covera
     startup = []
     # None = the whole suite in one run, with the repo's own test paths (`--full`)
     batches = [None] if test_files is None else (_batches(list(test_files), n_batches) if test_files else [])
+    cached, todo = {}, []
     for i, batch in enumerate(batches):
-        parts = {"files": batch, "measured": sorted(measured)}
-        got = cache.get("map", parts)
+        got = cache.get("map", {"files": batch, "measured": sorted(measured)})
         if got is None:
-            left = deadline - time.perf_counter()
-            if left <= 1:
-                info["complete"] = False
-                break
-            progress.note("%s: batch %d of %d (%s test files)" % (label, i + 1, len(batches), len(batch) if batch else "all"))
-            data = os.path.join(ws.tmp, "map-%s-%d.data" % (label.replace(" ", "-"), i))
-            run = ws.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[ws.path(r) for r in measured])
-            if run.timed_out:
-                info["complete"] = False
-                info["timed_out_batch"] = i + 1
-                break
-            bc = {}
-            bl, bi, bm = read_lines(ws, data, list(measured), shared=run.shared, collect_out=bc)
-            dur = sum(t.get("duration", 0.0) for t in run.tests.values())
-            got = {"clean": run.tests, "lines": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in bl.items()},
-                   "collect": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in bc.items()},
-                   "import_only": {r: sorted(v) for r, v in bi.items()}, "measured": sorted(bm),
-                   "modules": mods_out(ws, run.modules), "wall": run.wall, "startup": max(0.0, run.wall - dur),
-                   "collection_incomplete": bool(run.collect_failed or run.crashed or run.missing
-                                                or set(run.collected) != set(run.tests)
-                                                or run.returncode not in (0, 1, 5)),
-                   "crashed": run.crashed and not run.tests, "tail": run.stderr_tail[-2000:]}
-            if not got["crashed"] and not got["collection_incomplete"]:
-                cache.put("map", parts, got)
+            todo.append(i)
         else:
+            cached[i] = got
+
+    def run_one(w, i):
+        batch = batches[i]
+        left = deadline - time.perf_counter()
+        if left <= 1:
+            return None
+        progress.note("%s: batch %d of %d (%s test files)" % (label, i + 1, len(batches), len(batch) if batch else "all"))
+        data = os.path.join(w.tmp, "map-%s-%d.data" % (label.replace(" ", "-"), i))
+        run = w.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[w.path(r) for r in measured])
+        if run.timed_out:
+            return ("timed out",)
+        bc = {}
+        bl, bi, bm = read_lines(w, data, list(measured), shared=run.shared, collect_out=bc)
+        dur = sum(t.get("duration", 0.0) for t in run.tests.values())
+        got = {"clean": run.tests, "lines": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in bl.items()},
+               "collect": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in bc.items()},
+               "import_only": {r: sorted(v) for r, v in bi.items()}, "measured": sorted(bm),
+               "modules": mods_out(w, run.modules), "wall": run.wall, "startup": max(0.0, run.wall - dur),
+               "collection_incomplete": bool(run.collect_failed or run.crashed or run.missing
+                                            or set(run.collected) != set(run.tests)
+                                            or run.returncode not in (0, 1, 5)),
+               "crashed": run.crashed and not run.tests, "tail": run.stderr_tail[-2000:]}
+        if not got["crashed"] and not got["collection_incomplete"]:
+            cache.put("map", {"files": batch, "measured": sorted(measured)}, got)
+        return got
+
+    ran = run_batches(ws, todo, run_one, progress) if todo else {}
+    for i, batch in enumerate(batches):     # merged in batch order, however many ran at once
+        got = cached.get(i, ran.get(i))
+        if got is None or isinstance(got, tuple):
+            info["complete"] = False
+            if isinstance(got, tuple):
+                info["timed_out_batch"] = i + 1
+            break
+        if i in cached:
             info["from_cache"] += 1
         if got.get("collection_incomplete"):
             info["collection_incomplete"] = True
@@ -249,6 +347,7 @@ def map_files(ws, test_files, measured, deadline, cache, progress, label="covera
                 startup=(sorted(startup)[len(startup) // 2] if startup else 0.0), run=run)
     cm.outside_copy = outside_copy(ws, measured, meas, modules)
     cm.collect = coll
+    info["digest"] = map_digest(cm)
     return cm, info
 
 
@@ -347,40 +446,41 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
     meter = Meter(progress, label, len(test_files), "test files", info["from_cache"])
     allsrc = sorted(set(xc.sources) | want)
     batches = _batches(missing, n_batches) if missing else []
-    for i, batch in enumerate(batches):
+    done_in = {}        # batch -> test files finished in it so far (progress)
+    dlock = threading.Lock()
+
+    def run_one(w, i):
+        batch = batches[i]
         left = deadline - time.perf_counter()
         if left <= 1:
-            info["complete"] = False
-            break
+            return None
         progress.note("%s: batch %d of %d (%d test files)" % (label, i + 1, len(batches), len(batch)))
-        data = os.path.join(ws.tmp, "xmap-%s-%d.data" % (label.replace(" ", "-"), i))
-        before = info["files_mapped"]
+        data = os.path.join(w.tmp, "xmap-%s-%d.data" % (label.replace(" ", "-"), i))
 
-        def tick(done_ids, before=before, batch=set(batch)):
+        def tick(done_ids, bset=set(batch)):
             # a file counts as done once a test of a later file has finished (files run in order)
             seen = []
             for n in done_ids:
                 f = n.split("::", 1)[0]
-                if f in batch and (not seen or seen[-1] != f):
+                if f in bset and (not seen or seen[-1] != f):
                     seen.append(f)
-            meter.update(before + max(0, len(dict.fromkeys(seen)) - 1))
-        run = ws.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[ws.path(r) for r in allsrc],
-                            tick=tick if progress.detail else None)
+            with dlock:
+                done_in[i] = max(0, len(dict.fromkeys(seen)) - 1)
+                n_done = info["from_cache"] + sum(done_in.values())
+            meter.update(n_done)
+        run = w.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[w.path(r) for r in allsrc],
+                           tick=tick if progress.detail else None)
         if run.timed_out:
-            info["complete"] = False
-            info["timed_out_batch"] = i + 1
-            break
+            return ("timed out",)
         bc = {}
-        bl, braw, bm = read_lines(ws, data, allsrc, raw=True, shared=run.shared, collect_out=bc)
+        bl, braw, bm = read_lines(w, data, allsrc, raw=True, shared=run.shared, collect_out=bc)
         dur = sum(t.get("duration", 0.0) for t in run.tests.values())
         st = max(0.0, run.wall - dur)
         crashed = run.crashed and not run.tests
-        if crashed:
-            info.setdefault("crashed_batches", []).append({"files": batch[:5], "tail": run.stderr_tail[-2000:]})
-        else:
+        mo = mods_out(w, run.modules)
+        if not crashed:
             for r, ls in braw.items():
                 xc.put_imp(r, ls)
-            mo = mods_out(ws, run.modules)
             for f in batch:
                 tf = {n: v for n, v in run.tests.items() if n.split("::", 1)[0] == f}
                 if not tf:      # nothing ran (e.g. a collection error): never kept for later commits
@@ -396,7 +496,25 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
                 fc = {r: v for r, v in fc.items() if v}
                 xc.put_map(f, {"clean": tf, "lines": fl, "measured": sorted(r for r in bm if r in fl or r in want or r in fc),
                                "modules": mo, "startup": st, "collect": fc})
-        clean.update(run.tests)
+        with dlock:
+            done_in[i] = len(batch)
+            n_done = info["from_cache"] + sum(done_in.values())
+        meter.update(n_done)
+        return {"tests": run.tests, "bl": bl, "braw": braw, "bm": bm, "bc": bc, "st": st, "crashed": crashed,
+                "modules": mo, "tail": run.stderr_tail[-2000:]}
+
+    ran = run_batches(ws, list(range(len(batches))), run_one, progress) if batches else {}
+    for i, batch in enumerate(batches):     # merged in batch order, however many ran at once
+        got = ran.get(i)
+        if got is None or isinstance(got, tuple):
+            info["complete"] = False
+            if isinstance(got, tuple):
+                info["timed_out_batch"] = i + 1
+            break
+        if got["crashed"]:
+            info.setdefault("crashed_batches", []).append({"files": batch[:5], "tail": got["tail"]})
+        bl, braw, bm, bc = got["bl"], got["braw"], got["bm"], got["bc"]
+        clean.update(got["tests"])
         for r, per in bl.items():
             if r in want:
                 dst = lines.setdefault(r, {})
@@ -413,11 +531,15 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
         for r in want:
             if r in braw:
                 imp.setdefault(r, set()).update(braw[r])
-        modules.update(run.modules)
-        startup.append(st)
+        modules.update(mods_in(ws, got["modules"]))
+        startup.append(got["st"])
         info["batches"] += 1
         info["files_mapped"] += len(batch)
-        meter.update(info["files_mapped"])
+    # a batch the budget cut short in another worker may have run after a later one finished: the files
+    # of every finished batch are in the cache for the next run
+    info["files_done_any_order"] = info["from_cache"] + sum(len(batches[i]) for i, g in ran.items()
+                                                             if g is not None and not isinstance(g, tuple))
+    meter.update(info["files_mapped"])
     # lines that run when a changed module is imported: from this run, else from an earlier one
     # with the same content, else one collect-only run (it imports the test files, nothing more)
     need = [r for r in measured if r not in imp]
@@ -454,4 +576,5 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
                 startup=(sorted(startup)[len(startup) // 2] if startup else 0.0), run=run)
     cm.outside_copy = outside_copy(ws, measured, meas, modules)
     cm.collect = coll
+    info["digest"] = map_digest(cm)
     return cm, info

@@ -32,6 +32,7 @@ covered: a line wrongly reported as "no test runs" because of risk 1.
 import hashlib
 import json
 import os
+import threading
 import sys
 
 from . import CACHE_FORMAT, __version__
@@ -112,9 +113,10 @@ class XCache:
     def _put(self, kind, key, value):
         p = self._path(kind, key)
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p + ".tmp", "w") as fh:
+        tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())     # writers in parallel never share one
+        with open(tmp, "w") as fh:
             json.dump(value, fh)
-        os.replace(p + ".tmp", p)
+        os.replace(tmp, p)
 
     # ---- map entries ----------------------------------------------------------------------
     def _listing(self, d):

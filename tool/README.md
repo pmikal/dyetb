@@ -231,6 +231,7 @@ The 30-minute timeout leaves room for setup after a 20-minute budget. Do not run
 |---|---|---|
 | `base` | the pull request's base | ref or commit to compare with; a branch name or sha the shallow checkout lacks is fetched |
 | `budget` | `20m` | dyetb's `--budget`; setup (Python, dependencies) is not counted |
+| `jobs` | the runner's CPUs | worker processes for the coverage map (`--jobs`) |
 | `python-version` | `3.12` | set up with `actions/setup-python`; empty uses the Python on `PATH` |
 | `pytest-args` | none | extra pytest arguments for every pytest run dyetb makes (through `PYTEST_ADDOPTS`) |
 | `path` | `.` | the project folder (its tests and pytest configuration), for a monorepo |
@@ -304,6 +305,10 @@ jobs:
           mode: warm
           budget: ${{ inputs.budget || '100m' }}   # the manual run's input, else 100m
 ```
+
+### Large repositories
+
+**Parallel mapping.** The coverage map runs its batches of test files in several worker processes at once, by default one per CPU the runner gives dyetb. Set the number with `--jobs N` (`dyetb check` and `dyetb warm`), the `DYETB_JOBS` environment variable, or the Action's `jobs` input. `--jobs 1` maps one batch at a time, as before. Each worker runs pytest in its own copy of the repo, so tests that write files inside the repo do not meet. Pytest runs in a worker's copy have `DYETB_WORKER` set to the worker's number, 1 and up. In the main copy it is not set, so treat a missing value as 0. Tests that share something outside the repo, such as one database, can use it to pick their own, like `PYTEST_XDIST_WORKER` under pytest-xdist. If they cannot, use `--jobs 1`. A batch holds at most 20 test files, so a run the budget stops loses at most one batch per worker. The results are merged in batch order. With the same batches, the map is the same however many workers built it. The report's `map.digest` lets you compare two maps: it covers which tests run which lines, test outcomes and lines run only at import, without timings.
 
 **Feedback (optional, `feedback: true`).**
 1. Each finding is also posted as a comment on its line, inviting 👍 (useful) or 👎 (not useful).

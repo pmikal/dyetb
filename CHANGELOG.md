@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Parallel mapping: the coverage map runs its batches in worker processes at once, by default one per CPU (`--jobs N`, `DYETB_JOBS`, Action input `jobs`), each in its own copy of the repo. A batch holds at most 20 test files. The map is the same as with one worker; the report's `map.digest` compares maps (fixture `tool/tests/parallel_case`).
 - `dyetb warm` reports its progress: each phase as it starts and ends with the elapsed time, the coverage map in test files done of the total, and each screening run in tests done of the total. When the budget ends first, it says what was finished, what remains and an estimate of the time still needed. A warm-up resumed from a partial cache says how much was already done. Screening now keeps each finished run, so a cut warm-up continues from the next run.
 - `dyetb cache-status`: how complete the warm cache is for the current commit (map and screening, counts and percent) and its age.
 - Action, warm mode: progress in the job log, and the summary with the cache status on the job summary page. A warm-up cut by the budget is reported as `budget`, no longer as a failure. The warm-up workflow example takes a manual run with a long budget for the first install.

@@ -1,14 +1,16 @@
 #!/bin/sh
 # dyetb regression set: check fixture, flaky case, widen case, progress case, p3 six times, mutmut cross-check,
 # the monorepo case, the kept-logs/budget-cut/display-cap cases, the nothing-judged case, the order case,
-# the warm case (fixture and example p4), the collection, config, agent, new-file, lazy-init, subprocess, subprocess-helper, collect-crash, subprocess-flaky, widen-flaky, norecurse, warm-progress and fork cases, keep fixture, audit fixture, and the five example apps.
+# the warm case (fixture and example p4), the collection, config, agent, new-file, lazy-init, subprocess, subprocess-helper, collect-crash, subprocess-flaky, widen-flaky, norecurse, warm-progress, parallel and fork cases, keep fixture, audit fixture, and the five example apps.
 # Usage (from the repo root): tool/tests/regress.sh [OUT]   (default regress-out)
+# DYETB_JOBS, when set, is passed to every run (mapping worker processes; compare_regress.py
+# compares two outputs, e.g. DYETB_JOBS=1 against DYETB_JOBS=4).
 set -u
 OUT=${1:-regress-out}
 rm -rf "$OUT"; mkdir -p "$OUT"; chmod 777 "$OUT"
 docker build -q -t dyetb-tool:1 tool/tests >/dev/null
 TOOL=${TOOL:-$PWD/tool}; T=$PWD/tool/tests
-RUN0="docker run --rm --network none --cpus 2 --memory 4g -u 1000 -v $TOOL:/opt/dyetb-tool:ro -v $T:/h:ro"
+RUN0="docker run --rm --network none --cpus 2 --memory 4g -u 1000 -e DYETB_JOBS -v $TOOL:/opt/dyetb-tool:ro -v $T:/h:ro"
 RUN="$RUN0 -v $PWD/$OUT:/out"
 CK="python -m dyetb check --no-cache --quiet"
 mkdir -p $OUT/fixture $OUT/flaky-case $OUT/widen-case $OUT/progress-case $OUT/p3-repeat $OUT/builds $OUT/keep-fixture
@@ -69,6 +71,8 @@ mkdir -p $OUT/norecurse-case
 $RUN dyetb-tool:1 sh /h/check_norecurse_case.sh /out/norecurse-case > $OUT/norecurse-case/check.txt 2>&1 || true
 mkdir -p $OUT/warm-progress-case
 $RUN -v "$PWD/action":/action:ro dyetb-tool:1 sh /h/check_warm_progress_case.sh /out/warm-progress-case > $OUT/warm-progress-case/check.txt 2>&1 || true
+mkdir -p $OUT/parallel-case
+$RUN dyetb-tool:1 sh /h/check_parallel_case.sh /out/parallel-case > $OUT/parallel-case/check.txt 2>&1 || true
 mkdir -p $OUT/fork-case
 $RUN dyetb-tool:1 sh /h/check_fork_case.sh /out/fork-case > $OUT/fork-case/check.txt 2>&1 || true
 TOOL=$TOOL sh tool/tests/audit_fixture_env.sh "$OUT/audit-fixture" > "$OUT/audit-fixture.log" 2>&1 || true

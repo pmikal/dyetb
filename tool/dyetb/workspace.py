@@ -10,6 +10,7 @@ Stale bytecode: a same-length edit once gave a false
   - sets PYTHONPYCACHEPREFIX to an empty private folder (old .pyc are never looked up),
   - passes -p no:cacheprovider.
 """
+import copy
 import json
 import os
 import shutil
@@ -52,6 +53,20 @@ class RunResult:
 TICK_S = 5.0
 
 
+def default_jobs():
+    """Worker processes for mapping: DYETB_JOBS, else the CPUs this process may use."""
+    v = os.environ.get("DYETB_JOBS", "").strip()
+    if v:
+        try:
+            return max(1, int(v))
+        except ValueError:
+            pass
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except AttributeError:
+        return max(1, os.cpu_count() or 1)
+
+
 def _finished(stream):
     try:
         with open(stream) as fh:
@@ -90,6 +105,8 @@ class Workspace:
     keep_logs: bool = False      # on a failure the logs stay (the repo copy is removed)
     server_dropped: str = ""     # why the fork server was stopped during the run (every later run starts a new process)
     config: object = None        # dyetb/config.py Config; read from src_root when not given
+    jobs: int = 0                # parallel mapping: worker processes (0 = default_jobs())
+    worker: int = 0              # in a worker's copy (clone): its number, 1..; DYETB_WORKER in its pytest runs (unset in the main copy)
     _originals: dict = field(default_factory=dict)
 
     def __post_init__(self):
@@ -122,6 +139,25 @@ class Workspace:
         if _have("pytest_cov"):
             self.extra_args += ["--no-cov"]
 
+    def clone(self, k):
+        """A worker's own copy of this copy, for running test files in parallel (mapping). It lives
+        inside this workspace's folder: close() removes it, keep_logs keeps its logs."""
+        w = copy.copy(self)
+        w.tmp = tempfile.mkdtemp(prefix="worker%d-" % k, dir=self.tmp)
+        w.root = os.path.join(w.tmp, "repo")
+        shutil.copytree(self.root, w.root, symlinks=True)
+        w.pycache = os.path.join(w.tmp, "pycache-empty")
+        os.makedirs(w.pycache)
+        w.logs = os.path.join(w.tmp, "logs")
+        os.makedirs(w.logs)
+        w._nrun, w.server, w.worker, w._originals, w.keep_logs = 0, None, k, {}, True
+        w.import_roots = [w.root + r[len(self.root):] if r == self.root or r.startswith(self.root + os.sep) else r
+                          for r in self.import_roots]
+        w.extra_args = list(self.extra_args)
+        for a in ("_cfg_cache",):
+            w.__dict__[a] = dict(self.__dict__.get(a, {}))
+        return w
+
     def add_import_root(self, rel_dir):
         p = os.path.join(self.root, rel_dir) if rel_dir else self.root
         if p not in self.import_roots:
@@ -139,6 +175,8 @@ class Workspace:
         env.update({"PYTHONPATH": os.pathsep.join(parts), "PYTHONDONTWRITEBYTECODE": "1",
                     "PYTHONPYCACHEPREFIX": self.pycache, "PYTHONHASHSEED": "0"})
         env["DYETB_REPO_ROOT"] = self.root       # test ids are named from here, whatever folder pytest starts in
+        if self.worker:     # a parallel mapping worker's own copy (1..); the main copy's runs keep the environment as it was
+            env["DYETB_WORKER"] = str(self.worker)
         for k in ("DYETB_RESULTS", "DYETB_SELECT", "DYETB_COV_DATA", "DYETB_COV_INCLUDE", "DYETB_STREAM", "DYETB_ORDER", "DYETB_SHUFFLE_FILES"):
             env.pop(k, None)
         env.update(extra or {})
@@ -440,6 +478,10 @@ class Workspace:
         if self.keep_logs:
             shutil.rmtree(self.root, ignore_errors=True)
             shutil.rmtree(self.pycache, ignore_errors=True)
+            for d in os.listdir(self.tmp) if os.path.isdir(self.tmp) else ():     # workers' copies (clone)
+                if d.startswith("worker"):
+                    shutil.rmtree(os.path.join(self.tmp, d, "repo"), ignore_errors=True)
+                    shutil.rmtree(os.path.join(self.tmp, d, "pycache-empty"), ignore_errors=True)
             return
         shutil.rmtree(self.tmp, ignore_errors=True)
 

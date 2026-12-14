@@ -32,6 +32,9 @@ def main(argv=None):
     c.add_argument("--cache-dir", help="where to keep the map and screening cache (default: .dyetb/cache)")
     c.add_argument("--no-cache", action="store_true", help="do not read or write the cache")
     c.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+    c.add_argument("--jobs", type=int, default=0, metavar="N",
+                   help="map test files in N worker processes at once, each in its own copy of the repo "
+                        "(default: DYETB_JOBS, else the number of CPUs; 1: one at a time)")
     c.add_argument("--tasks", dest="tasks_dir", metavar="DIR",
                    help="agent mode: write one task per finding (DIR/<id>.md and .json) for `dyetb verify`")
     c.add_argument("--x-lazy-screen", action="store_true", help=argparse.SUPPRESS)       # experimental, off by default
@@ -54,6 +57,9 @@ def main(argv=None):
     w.add_argument("--json", dest="json_path")
     w.add_argument("--cache-dir", help="where to keep the map and screening cache (default: .dyetb/cache)")
     w.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+    w.add_argument("--jobs", type=int, default=0, metavar="N",
+                   help="map test files in N worker processes at once, each in its own copy of the repo "
+                        "(default: DYETB_JOBS, else the number of CPUs; 1: one at a time)")
 
     k = sub.add_parser("keep", help="(experimental) keep a new test only if it catches a break no existing test catches")
     k.add_argument("test_file")
@@ -121,7 +127,7 @@ def _dispatch(a):
                          use_fork=not a.no_fork, stop_first=not a.all_tests, full=a.full,
                          cache_dir=a.cache_dir, use_cache=not a.no_cache, coverage_data=a.coverage_data,
                          quiet=a.quiet, lazy_screen=a.x_lazy_screen, cross_commit=not a.x_no_cross_commit, ordered_widen=a.x_ordered_widen,
-                         tasks_dir=a.tasks_dir)
+                         tasks_dir=a.tasks_dir, jobs=a.jobs)
     if a.cmd == "verify":
         from .verify import run_verify
         if a.all_dir is not None:
@@ -135,7 +141,8 @@ def _dispatch(a):
         return run_verify(a.path, a.finding_id, a.test_file, tasks_dir=a.tasks_dir, budget_s=a.budget, json_path=a.json_path)
     if a.cmd == "warm":
         from .check import run_check
-        return run_check(a.path, budget_s=a.budget, json_path=a.json_path, cache_dir=a.cache_dir, quiet=a.quiet, warm=True)
+        return run_check(a.path, budget_s=a.budget, json_path=a.json_path, cache_dir=a.cache_dir, quiet=a.quiet, warm=True,
+                         jobs=a.jobs)
     if a.cmd == "keep":
         from .keep import run_keep
         model = None

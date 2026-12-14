@@ -179,7 +179,7 @@ def _stmt_lines(models, changes):
 def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, out=None, cap_factor=7,
               use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
               progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
-              tasks_dir=None, suite=None):
+              tasks_dir=None, suite=None, jobs=0):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break."""
@@ -272,8 +272,10 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     report["phases"] = pg.phases
     pg.phase("copying the repo")
     t_mark = time.perf_counter()
-    ws = Workspace(root)
+    ws = Workspace(root, jobs=jobs or 0)
     tm["copy_s"] = round(time.perf_counter() - t_mark, 2)
+    from .workspace import default_jobs
+    report["jobs"] = ws.jobs or default_jobs()
 
     wst = {"map": {"test_files": None, "mapped": 0}, "screening": {"tests": None, "runs": SCREEN_RUNS, "runs_done": 0},
            "test_files": None, "judges": None, "set_aside": []}

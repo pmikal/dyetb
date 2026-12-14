@@ -14,6 +14,9 @@ inputs:
   budget:
     description: Time dyetb may spend (dyetb's --budget, e.g. 20m). Setup time is not included.
     default: 20m
+  jobs:
+    description: Worker processes for the coverage map (dyetb's --jobs). Empty uses the runner's CPUs; "1" maps one test file batch at a time.
+    default: ""
   python-version:
     description: Python version to set up with actions/setup-python. Empty, use the Python already on PATH.
     default: "3.12"
@@ -119,6 +122,7 @@ runs:
         DYETB_BASE: ${{ inputs.base }}
         DYETB_PATH: ${{ inputs.path }}
         DYETB_BUDGET: ${{ inputs.budget }}
+        DYETB_JOBS: ${{ inputs.jobs }}
         DYETB_SAMPLE: ${{ inputs.sample }}
         DYETB_GROUP: ${{ inputs.group }}
         DYETB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -198,6 +202,7 @@ runs:
         DYETB_BASE: ${{ inputs.base }}
         DYETB_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         DYETB_BUDGET: ${{ inputs.budget }}
+        DYETB_JOBS: ${{ inputs.jobs }}
         DYETB_OUT: ${{ runner.temp }}/dyetb-out
         PYTEST_ADDOPTS: ${{ inputs.pytest-args }}
       run: bash "${{ github.action_path }}/action/run.sh"
@@ -222,6 +227,7 @@ runs:
         DYETB_PATH: ${{ inputs.path }}
         DYETB_OUT: ${{ runner.temp }}/dyetb-out
         DYETB_BUDGET: ${{ inputs.budget }}
+        DYETB_JOBS: ${{ inputs.jobs }}
         DYETB_FEEDBACK: ${{ inputs.feedback }}
         DYETB_BASE_INPUT: ${{ inputs.base }}
         PR_NUMBER: ${{ github.event.pull_request.number }}

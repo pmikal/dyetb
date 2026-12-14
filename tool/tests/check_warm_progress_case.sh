@@ -3,6 +3,8 @@
 # second finishes; cache-status says how complete the cache is after each.
 # Runs inside dyetb-tool:1 with the tool on PYTHONPATH. Usage: check_warm_progress_case.sh OUTDIR
 O="$1"; mkdir -p "$O"
+# one mapping job: the cut point depends on it (parallel cut and resume: check_parallel_case.sh)
+export DYETB_JOBS=1
 sh /h/warm_progress_case/make_repo.sh /tmp/wpc && cd /tmp/wpc
 python -m dyetb warm --budget 10s --json "$O/warm1.json" > "$O/warm1.txt" 2> "$O/warm1.err"; echo "$?" > "$O/warm1.exit"
 python -m dyetb cache-status --json "$O/status1.json" > "$O/status1.txt" 2>&1; echo "$?" > "$O/status1.exit"
