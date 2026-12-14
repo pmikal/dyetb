@@ -7,6 +7,13 @@ import sys
 from . import __version__
 
 
+def parse_stop_before(s):
+    """--stop-before: a number is minutes (6, 0.5); with a unit, as --budget (30s, 5m, 1h)."""
+    if re.fullmatch(r"\s*\d+(?:\.\d+)?\s*", s):
+        return float(s) * 60.0
+    return parse_duration(s)
+
+
 def parse_duration(s):
     m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*", s)
     if not m:
@@ -36,6 +43,9 @@ def main(argv=None):
     c.add_argument("--jobs", type=int, default=0, metavar="N",
                    help="map test files in N worker processes at once, each in its own copy of the repo "
                         "(default: DYETB_JOBS, else the number of CPUs; 1: one at a time)")
+    c.add_argument("--stop-before", type=parse_stop_before, default=None, metavar="MINUTES",
+                   help="stop the work this long before the budget ends, so a cache save after dyetb always has time "
+                        "(minutes, or with a unit: 30s, 5m; default: 2%% of the budget, 1 s to 30 s, as before)")
     c.add_argument("--tasks", dest="tasks_dir", metavar="DIR",
                    help="agent mode: write one task per finding (DIR/<id>.md and .json) for `dyetb verify`")
     c.add_argument("--x-lazy-screen", action="store_true", help=argparse.SUPPRESS)       # experimental, off by default
@@ -58,6 +68,9 @@ def main(argv=None):
     w.add_argument("--json", dest="json_path")
     w.add_argument("--cache-dir", help="where to keep the map and screening cache (default: .dyetb/cache)")
     w.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+    w.add_argument("--stop-before", type=parse_stop_before, default=None, metavar="MINUTES",
+                   help="stop the work this long before the budget ends, so a cache save after dyetb always has time "
+                        "(minutes, or with a unit: 30s, 5m; default: 10%% of the budget)")
     w.add_argument("--shard", metavar="K/N",
                    help="map only the K-th of N balanced parts of the test files (one matrix job each); then --merge")
     w.add_argument("--shard-seed", type=int, default=0, metavar="S",
@@ -140,7 +153,7 @@ def _dispatch(a):
                          use_fork=not a.no_fork, stop_first=not a.all_tests, full=a.full,
                          cache_dir=a.cache_dir, use_cache=not a.no_cache, coverage_data=a.coverage_data,
                          quiet=a.quiet, lazy_screen=a.x_lazy_screen, cross_commit=not a.x_no_cross_commit, ordered_widen=a.x_ordered_widen,
-                         tasks_dir=a.tasks_dir, jobs=a.jobs)
+                         tasks_dir=a.tasks_dir, jobs=a.jobs, stop_before_s=a.stop_before)
     if a.cmd == "verify":
         from .verify import run_verify
         if a.all_dir is not None:
@@ -167,7 +180,7 @@ def _dispatch(a):
             return 2
         return run_check(a.path, budget_s=a.budget, json_path=a.json_path, cache_dir=a.cache_dir, quiet=a.quiet, warm=True,
                          jobs=a.jobs, shard=shard, shard_seed=a.shard_seed, defer=a.defer, defer_slowest=a.defer_slowest,
-                         times_report=a.times_report)
+                         times_report=a.times_report, stop_before_s=a.stop_before)
     if a.cmd == "keep":
         from .keep import run_keep
         model = None

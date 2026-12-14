@@ -180,7 +180,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
               use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
               progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
               tasks_dir=None, suite=None, jobs=0, shard=None, shard_seed=0, defer=None, defer_slowest=0,
-              times_report=None):
+              times_report=None, stop_before_s=None):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break."""
@@ -191,13 +191,19 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     t_start = time.perf_counter()
     # time kept back for finishing after the last run is stopped (writing the report, removing the
     # copy), so the whole check ends inside the budget: 2% of it, at least 1 s and at most 30 s
-    deadline = t_start + budget_s - min(30.0, max(1.0, 0.02 * budget_s))
+    reserve = min(30.0, max(1.0, 0.02 * budget_s))
+    # --stop-before: stop the work this long before the budget ends, so that what comes after dyetb
+    # (the job's cache save) always has time; dyetb warm keeps 10% of its budget by default
+    if stop_before_s is None and warm:
+        stop_before_s = 0.1 * budget_s
+    stop_before_s = min(max(0.0, stop_before_s or 0.0), 0.9 * budget_s)
+    deadline = t_start + budget_s - max(reserve, stop_before_s)
     pg = Progress(t_start, progress_stream, quiet, detail=warm)
     root = os.path.abspath(root)
     cfg = load_config(root)
     filt = Filter(user_calls=cfg.get("arid_calls", ()), disabled=cfg.get("disable_rules", ()))
     report = {"schema_version": 1, "tool": "dyetb check", "version": __version__, "root": root, "footer": FOOTER,
-              "budget_s": budget_s, "mode": "warm: map and screen only, no breaks" if warm else "full" if full else "narrow, then wider for every negative verdict"}
+              "budget_s": budget_s, "stop_before_s": round(stop_before_s, 1), "mode": "warm: map and screen only, no breaks" if warm else "full" if full else "narrow, then wider for every negative verdict"}
 
     report["all_tests"] = not stop_first
     pg.phase("finding changed lines")
@@ -289,7 +295,9 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         lines = []
         if not complete:
             wst["estimate_s"], wst["estimate_basis"] = warmstatus.estimate(wst, map_wall, files_here, screen_run_s)
-            lines = ["dyetb warm: the %.0f s budget ended before the warm-up finished." % budget_s] + warmstatus.describe_cut(wst)
+            lines = ["dyetb warm: the %.0f s budget ended before the warm-up finished%s." % (
+                budget_s, " (work stopped %.0f s before its end, --stop-before, so the cache can be saved)" % stop_before_s
+                if stop_before_s >= 1 else "")] + warmstatus.describe_cut(wst)
             lines.append("  Finished parts are kept in the cache at %s: running dyetb warm again continues from there."
                          % (cache.dir if cache is not None else "(none)"))
             lines.append("  No break was tried; this is not a check.")

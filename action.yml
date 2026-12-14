@@ -14,6 +14,9 @@ inputs:
   budget:
     description: Time dyetb may spend (dyetb's --budget, e.g. 20m). Setup time is not included.
     default: 20m
+  stop-before:
+    description: Stop dyetb's work this long before the budget ends, so the cache save after it always has time (dyetb's --stop-before, minutes or e.g. 30s). Empty uses dyetb's default (warm 10% of the budget).
+    default: ""
   jobs:
     description: Worker processes for the coverage map (dyetb's --jobs). Empty uses the runner's CPUs; "1" maps one test file batch at a time.
     default: ""
@@ -123,6 +126,7 @@ runs:
         DYETB_PATH: ${{ inputs.path }}
         DYETB_BUDGET: ${{ inputs.budget }}
         DYETB_JOBS: ${{ inputs.jobs }}
+        DYETB_STOP_BEFORE: ${{ inputs.stop-before }}
         DYETB_SAMPLE: ${{ inputs.sample }}
         DYETB_GROUP: ${{ inputs.group }}
         DYETB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -203,6 +207,7 @@ runs:
         DYETB_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         DYETB_BUDGET: ${{ inputs.budget }}
         DYETB_JOBS: ${{ inputs.jobs }}
+        DYETB_STOP_BEFORE: ${{ inputs.stop-before }}
         DYETB_OUT: ${{ runner.temp }}/dyetb-out
         PYTEST_ADDOPTS: ${{ inputs.pytest-args }}
       run: bash "${{ github.action_path }}/action/run.sh"
@@ -228,6 +233,7 @@ runs:
         DYETB_OUT: ${{ runner.temp }}/dyetb-out
         DYETB_BUDGET: ${{ inputs.budget }}
         DYETB_JOBS: ${{ inputs.jobs }}
+        DYETB_STOP_BEFORE: ${{ inputs.stop-before }}
         DYETB_FEEDBACK: ${{ inputs.feedback }}
         DYETB_BASE_INPUT: ${{ inputs.base }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
