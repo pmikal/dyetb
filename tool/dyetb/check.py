@@ -179,7 +179,8 @@ def _stmt_lines(models, changes):
 def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, out=None, cap_factor=7,
               use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
               progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
-              tasks_dir=None, suite=None, jobs=0, shard=None, shard_seed=0):
+              tasks_dir=None, suite=None, jobs=0, shard=None, shard_seed=0, defer=None, defer_slowest=0,
+              times_report=None):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break."""
@@ -292,13 +293,37 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             lines.append("  Finished parts are kept in the cache at %s: running dyetb warm again continues from there."
                          % (cache.dir if cache is not None else "(none)"))
             lines.append("  No break was tried; this is not a check.")
-        report["warm"] = {k: wst.get(k) for k in ("complete", "map", "screening", "estimate_s", "estimate_basis")}
+        if cache is not None and cache.dir and wctx.get("counts") is not None:
+            # the time of every test file, and the deferred files no warm-up has mapped yet (warmest.py)
+            from . import warmest
+            base = os.path.dirname(cache.dir)
+            est = getattr(pg, "estimator", None)
+            here = dict(est.files) if est is not None else {}
+            rows = warmest.times_rows(wctx["counts"], here, {f: v for f, v in wctx["known"].items() if f not in here},
+                                      set(wctx.get("deferred", [])), set())
+            commit = gitdiff._git(root, "rev-parse", "--short", "HEAD", check=False) if gitdiff.is_repo(root) else None
+            paths = warmest.write_times(base, times_report, rows, os.path.basename(cache.dir), commit)
+            report["mapping_times"] = {"files": rows, "written": paths}
+            wst["deferred"] = warmest.write_deferred(base, wctx.get("deferred", []), cache.xc)
+            measured = [r for r in rows if r["source"] == "mapped in this run" and r["seconds"] is not None][:5]
+            if measured:
+                lines.append("  Slowest test files mapped in this run: %s." % ", ".join(
+                    "%s (%s)" % (r["file"], warmest.human(r["seconds"])) for r in measured))
+            if wst["deferred"]:
+                lines.append("  Deferred to a later warm-up, not mapped yet: %d test files (%s%s). Until a warm-up maps "
+                             "them, checks do not run them and do not judge lines only they may reach."
+                             % (len(wst["deferred"]), ", ".join(wst["deferred"][:5]),
+                                " and %d more" % (len(wst["deferred"]) - 5) if len(wst["deferred"]) > 5 else ""))
+            if paths:
+                lines.append("  Time of every test file: %s." % paths[min(1, len(paths) - 1)])
+        report["warm"] = {k: wst.get(k) for k in ("complete", "map", "screening", "estimate_s", "estimate_basis", "deferred")}
         if cache is not None and cache.dir:
             warmstatus.write_status(os.path.dirname(cache.dir), os.path.basename(cache.dir)
                                     + ("" if shard is None else ".shard-%d-of-%d" % shard), root, wst)
         return "\n".join(lines)
 
     cache = None
+    wctx = {}       # dyetb warm: test counts, measured times and deferred files, for the times report
 
     def finish(code, msg=None):
         tm["total_s"] = round(time.perf_counter() - t_start, 2)
@@ -383,6 +408,37 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             named = _name_matcher(changes)
             narrow = sorted(narrow, key=lambda f: (not named(f), dist.get(f, 99), f))
             wide = sorted(wide, key=lambda f: (not named(f), dist.get(f, 99), f))
+            if warm and wide:
+                # deferring the slowest or named test files to a later warm-up (warmest.py), before any shard split
+                from . import warmest
+                wctx["counts"] = warmest.file_counts(got["collected"], wide)
+                wctx["known"] = warmest.known_times(cache.xc, wide)
+                if defer or defer_slowest:
+                    later, why = warmest.choose_deferred(wide, wctx["counts"], wctx["known"], defer, defer_slowest,
+                                                         set(wctx["known"]))
+                    for w_ in why:
+                        pg.note(w_)
+                    if later:
+                        wctx["deferred"] = later
+                        report["deferred"] = {"files": later, "patterns": list(defer or []), "slowest": defer_slowest,
+                                              "tests": sum(wctx["counts"][f] for f in later)}
+                        pg.note("deferred to a later warm-up: %d test files (%d tests), not mapped now: %s%s"
+                                % (len(later), report["deferred"]["tests"], ", ".join(later[:5]),
+                                   " and %d more" % (len(later) - 5) if len(later) > 5 else ""))
+                        wide = [f for f in wide if f not in set(later)]
+                        narrow = [f for f in narrow if f not in set(later)]
+            if not warm and not full and cache.xc.on:
+                # test files a warm-up deferred and none has mapped since: not run here; lines only
+                # they may reach are not judged (_not_judged_by)
+                from . import warmest
+                pending = [f for f in warmest.read_deferred(os.path.dirname(cache.dir) if cache.dir else None)
+                           if f in set(wide) and cache.xc.get_map(f) is None]
+                if pending:
+                    report["deferred"] = {"files": pending, "from": "a warm-up (dyetb warm --defer)"}
+                    pg.note("%d test files a warm-up deferred are not mapped yet, so not run: lines only they may "
+                            "reach are not judged" % len(pending))
+                    wide = [f for f in wide if f not in set(pending)]
+                    narrow = [f for f in narrow if f not in set(pending)]
             if shard is not None:
                 from .warmshard import split
                 parts = split(wide, got["collected"], shard[1], shard_seed)
@@ -394,6 +450,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                     shard[0], shard[1], shard_seed, len(mine), len(wide), report["shard"]["tests"]))
                 wide = [f for f in wide if f in mine]
                 narrow = [f for f in narrow if f in mine]
+                if wctx.get("counts") is not None:     # the times report covers this shard's files
+                    wctx["counts"] = {f: c for f, c in wctx["counts"].items() if f in mine}
                 if not wide:
                     report["warm"] = {"complete": True, "shard_empty": True}
                     return finish(0, "dyetb warm: shard %d of %d has no test files (%d test files reach the code, "
@@ -406,7 +464,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             n_cold = len(_batches(list(wide), 8))
             lanes = min(ws.jobs or default_jobs(), n_cold)
             est_lines, report["warm_estimate"] = warmest.cold(counts, got.get("wall"), lanes, n_cold,
-                                                              warmest.known_times(cache.xc, wide))
+                                                              {f: v for f, v in wctx["known"].items() if f in counts})
             for ln in est_lines:
                 pg.note(ln)
             pg.estimator = warmest.Measured(pg, counts, got.get("wall"), n_cold, lanes)
@@ -538,7 +596,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         if not ok:
             return finish(3, _setup_unfinished(report, "flaky-test screening", "%d tests to screen" % len(screen)))
         if warm:     # the cache is filled; nothing is broken, so nothing is judged
-            warm_end(True)
+            end_lines = warm_end(True)
             report["warm"].update({"test_files_mapped": minfo.get("files_mapped", minfo.get("test_files")),
                                    "tests_mapped": len(cmap.clean), "tests_screened": len(screen),
                                    "set_aside": len(set_aside), "cross_commit": cache.xc.stats() if cache.xc.on else None})
@@ -556,7 +614,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                              ("  Resumed from a partial cache: %s.\n" % "; ".join(resumed)) if resumed else "",
                              "" if shard is None else " for shard %d of %d" % shard, cache.dir)
                           + ("" if shard is None else "\n  Merge the shard caches with dyetb warm --merge, then run dyetb warm once "
-                             "without --shard: it maps only what no shard mapped."))
+                             "without --shard: it maps only what no shard mapped.")
+                          + ("\n" + end_lines if end_lines else ""))
 
         # Fork server: later runs start from a process that has already imported
         # pytest and the third-party modules (never the project's own code).
@@ -678,6 +737,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         tm["survivor_checks_s"] = round(time.perf_counter() - t_mark, 2)
         report["cross_commit"] = cache.xc.stats() if cache.xc.on else None
         _not_judged_uncollected(report, graph if not full else None, changes, breaks, files_report)
+        _not_judged_deferred(report, graph if not full else None, changes, breaks, files_report)
         for x in breaks:
             if x["status"] == "only set-aside tests":
                 files_report[x["file"]]["reached"].remove(x["line"]) if x["line"] in files_report[x["file"]]["reached"] else None
@@ -733,7 +793,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             or not (report.get("subprocess_check") or {}).get("complete", True) \
             or not (report.get("survivor_guard") or {}).get("complete", True)
         report["budget_ran_out"] = incomplete
-        blocked = report["not_judged_unreliable"] or (report.get("not_judged_uncollected") or {}).get("lines")
+        blocked = report["not_judged_unreliable"] or (report.get("not_judged_uncollected") or {}).get("lines") \
+            or (report.get("not_judged_deferred") or {}).get("lines")
         code = 1 if shown else (BUDGET if incomplete else (NOTHING_JUDGED if blocked else 0))
         if not any(x["status"] in JUDGED for x in breaks):     # a check that judged nothing is never reported as a pass
             code = BUDGET if incomplete else NOTHING_JUDGED
@@ -742,6 +803,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                                         if report["not_judged_unreliable"]
                                         else "test files that import the changed code failed to collect"
                                         if (report.get("not_judged_uncollected") or {}).get("lines")
+                                        else "test files that import the changed code were deferred and are not mapped yet"
+                                        if (report.get("not_judged_deferred") or {}).get("lines")
                                         else "no changed line has a test that can judge a break")
         if ws.server_dropped:
             report["fork_server"] = {**report.get("fork_server", {}), "dropped": ws.server_dropped}
@@ -1568,6 +1631,7 @@ def _name_matcher(changes):
 
 
 UNCOLLECTED = "not judged: a test file that imports this code failed to collect"
+DEFERRED_STATUS = "not judged: a test file that imports this code was deferred and is not mapped yet"
 CONFIG_EXCLUDED = ("not collected by the repo's pytest configuration (testpaths, python_files, norecursedirs "
                    "or collect_ignore)")
 ROOTS_EXCLUDED = "under none of the test roots in the dyetb configuration (%s)"
@@ -1696,33 +1760,51 @@ def _not_judged_uncollected(report, graph, changes, breaks, files_report):
     are listed apart. A test file the repo's own pytest configuration leaves out on purpose is
     listed with its reason but does not block judging (the repo does not run it either)."""
     left = {x["file"]: x for x in report.get("selection_not_collected") or [] if x["kind"] == "error"}
+    out = _not_judged_by(graph, changes, breaks, files_report, left, "not_judged_uncollected", UNCOLLECTED)
+    if out is not None:
+        out["test_files"] = [left[f] for f in sorted({t for ts in out["files"].values() for t in ts})]
+        report["not_judged_uncollected"] = out
+
+
+def _not_judged_deferred(report, graph, changes, breaks, files_report):
+    """The same for test files a warm-up deferred (dyetb warm --defer) that no warm-up has mapped yet:
+    the check did not run them, and they might notice a break in a changed file they import."""
+    left = {f: {"file": f} for f in (report.get("deferred") or {}).get("files", []) if not report.get("warm")}
+    out = _not_judged_by(graph, changes, breaks, files_report, left, "not_judged_deferred", DEFERRED_STATUS)
+    if out is not None:
+        out["test_files"] = sorted({t for ts in out["files"].values() for t in ts})
+        report["not_judged_deferred"] = out
+
+
+def _not_judged_by(graph, changes, breaks, files_report, left, key, status):
+    """Lines of a changed file that a test file in `left` imports, which no other test noticed: survived
+    breaks get `status`, and lines no test ran move to files_report[rel][key]."""
     out = {"files": {}, "lines": 0}
     if graph is None or not left:
-        return
+        return None
     for rel in changes:
         hits = sorted(graph.importers_of(rel) & set(left))
         if hits:
             out["files"][rel] = hits
     for x in breaks:
         if x["file"] in out["files"] and x["status"] in ("survived", "unstable"):
-            x["status_before_uncollected"] = x["status"]
-            x["status"] = UNCOLLECTED
+            x["status_before_" + key.replace("not_judged_", "")] = x["status"]
+            x["status"] = status
     for rel, fr in files_report.items():
         if rel not in out["files"]:
             continue
-        nj = set(fr.get("not_judged_uncollected", []))
-        for key in ("unreached", "import_only", "only_set_aside_tests", "unreached_budget"):
-            nj |= set(fr.get(key, []))
-            fr[key] = []
+        nj = set(fr.get(key, []))
+        for k in ("unreached", "import_only", "only_set_aside_tests", "unreached_budget"):
+            nj |= set(fr.get(k, []))
+            fr[k] = []
         for x in breaks:
-            if x["file"] == rel and x["status"] == UNCOLLECTED:
+            if x["file"] == rel and x["status"] == status:
                 nj.add(x["line"])
                 if x["line"] in fr["reached"]:
                     fr["reached"].remove(x["line"])
-        fr["not_judged_uncollected"] = sorted(nj)
+        fr[key] = sorted(nj)
         out["lines"] += len(nj)
-    out["test_files"] = [left[f] for f in sorted({t for ts in out["files"].values() for t in ts})]
-    report["not_judged_uncollected"] = out
+    return out
 
 
 def _categorize(files, models, changes):
@@ -1731,9 +1813,10 @@ def _categorize(files, models, changes):
         m = models.get(rel)
         c = {"reached": 0, "filtered": 0, "nothing_to_break": 0, "unreached": 0, "import_only": 0,
              "only_set_aside_tests": 0, "only_failing_tests": 0, "unreached_budget": 0, "not_tried_budget": 0,
-             "not_judged_unreliable": 0, "not_judged_uncollected": 0}
+             "not_judged_unreliable": 0, "not_judged_uncollected": 0, "not_judged_deferred": 0}
         unreliable = set(fr.get("not_judged_unreliable", []))
         uncollected = set(fr.get("not_judged_uncollected", []))
+        deferred = set(fr.get("not_judged_deferred", []))
         untried = set(fr.get("not_tried_budget", []))
         filt = {int(k) for k in fr.get("filtered", {})}
         nothing = set(fr.get("nothing_to_break", []))
@@ -1749,6 +1832,8 @@ def _categorize(files, models, changes):
                 c["nothing_to_break"] += 1
             elif sl in uncollected:
                 c["not_judged_uncollected"] += 1
+            elif sl in deferred:
+                c["not_judged_deferred"] += 1
             elif sl in fr.get("only_set_aside_tests", []):
                 c["only_set_aside_tests"] += 1
             elif sl in fr.get("import_only", []):
@@ -1857,6 +1942,8 @@ def _why_nothing(cnt, b):
     parts = []
     for key, what in (("unreached", "run by no test"), ("only_set_aside_tests", "run only by tests that were set aside"),
                       ("not_judged_unreliable", "run by tests, but a test that runs it was set aside as unreliable"),
+                      ("not_judged_uncollected", "not judged: a test file that imports it failed to collect"),
+                      ("not_judged_deferred", "not judged: a test file that imports it was deferred and is not mapped yet"),
                       ("import_only", "run only when the module is imported"),
                       ("only_failing_tests", "run only by tests that already fail"),
                       ("nothing_to_break", "run by tests but with nothing dyetb can break"),
@@ -1914,6 +2001,9 @@ def _print_report(r, out):
     if cnt.get("not_judged_uncollected"):
         p("  %s not judged: a test file that imports %s failed to collect (listed below)"
           % (n_(cnt["not_judged_uncollected"], "line is", "lines are"), "it" if cnt["not_judged_uncollected"] == 1 else "them"))
+    if cnt.get("not_judged_deferred"):
+        p("  %s not judged: a test file that imports %s was deferred and is not mapped yet (listed below)"
+          % (n_(cnt["not_judged_deferred"], "line is", "lines are"), "it" if cnt["not_judged_deferred"] == 1 else "them"))
     if cnt.get("not_judged_unreliable"):
         p("  %s run by tests but not judged: a test that runs %s is unreliable (listed below)"
           % (n_(cnt["not_judged_unreliable"], "line is", "lines are"), "it" if cnt["not_judged_unreliable"] == 1 else "them"))
@@ -2000,6 +2090,10 @@ def _print_report(r, out):
     elif cnt.get("not_judged_uncollected"):
         p("No break was shown to go unnoticed, but %s not judged because a test file that imports the code failed"
           " to collect (listed below). This is not a pass (exit %d).\n" % (n_(cnt["not_judged_uncollected"], "line was", "lines were"), r["exit"]))
+    elif cnt.get("not_judged_deferred"):
+        p("No break was shown to go unnoticed, but %s not judged because a test file that imports the code was"
+          " deferred from the warm-up and is not mapped yet (listed below). This is not a pass (exit %d).\n"
+          % (n_(cnt["not_judged_deferred"], "line was", "lines were"), r["exit"]))
     else:
         p("Every break tried was noticed by at least one test.\n")
     nju = r.get("not_judged_uncollected") or {}
@@ -2029,6 +2123,18 @@ def _print_report(r, out):
                 p("  %s: %s %s" % (rel, lines_word(ls), _ranges(ls)))
                 p("      not collected: %s" % ", ".join(nju["files"][rel][:3]) + (" and %d more" % (len(nju["files"][rel]) - 3)
                                                                                 if len(nju["files"][rel]) > 3 else ""))
+        p("")
+    njd = r.get("not_judged_deferred") or {}
+    if njd.get("lines"):
+        p("Not judged: a test file that imports this code was deferred from the warm-up (dyetb warm --defer) and is")
+        p("not mapped yet, so it was not run and might notice a break here (these lines are not reported as")
+        p("\"no test noticed\" or \"no test runs\"; a warm-up that maps the deferred files ends this):")
+        for rel in sorted(njd["files"]):
+            ls = r["files"].get(rel, {}).get("not_judged_deferred", [])
+            if ls:
+                p("  %s: %s %s" % (rel, lines_word(ls), _ranges(ls)))
+                p("      deferred: %s" % ", ".join(njd["files"][rel][:3]) + (" and %d more" % (len(njd["files"][rel]) - 3)
+                                                                         if len(njd["files"][rel]) > 3 else ""))
         p("")
     if r.get("not_judged_unreliable"):
         p("Not judged: a test that runs this line is unreliable (it caught the break, then failed on unchanged code,")

@@ -18,7 +18,7 @@ TIMINGS = ("copy_s", "choosing_s", "coverage_map_s", "screening_s", "fork_server
            "setup_s", "breaking_s", "widening_s", "survivor_checks_s", "total_s")
 LINE_COUNTS = ("reached", "filtered", "nothing_to_break", "unreached", "import_only",
                "only_set_aside_tests", "only_failing_tests", "unreached_budget", "not_tried_budget",
-               "not_judged_unreliable", "not_judged_uncollected")
+               "not_judged_unreliable", "not_judged_uncollected", "not_judged_deferred")
 
 
 def digest(key):

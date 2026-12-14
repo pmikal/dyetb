@@ -62,6 +62,12 @@ def main(argv=None):
                    help="map only the K-th of N balanced parts of the test files (one matrix job each); then --merge")
     w.add_argument("--shard-seed", type=int, default=0, metavar="S",
                    help="seed for the shard split (every shard of one run must use the same; default 0)")
+    w.add_argument("--defer", action="append", metavar="PATTERN",
+                   help="leave test files matching PATTERN (a path or fnmatch pattern) to a later warm-up; repeatable")
+    w.add_argument("--defer-slowest", type=int, default=0, metavar="N",
+                   help="leave the N slowest unmapped test files (measured, else by test count) to a later warm-up")
+    w.add_argument("--times-report", metavar="PATH",
+                   help="also write the mapping time of every test file here (.json, else text); always in <cache>/warm/")
     w.add_argument("--merge", nargs="+", metavar="DIR",
                    help="combine the cache folders of finished shards into --cache-dir (default .dyetb/cache); maps nothing")
     w.add_argument("--jobs", type=int, default=0, metavar="N",
@@ -160,7 +166,8 @@ def _dispatch(a):
             print("dyetb could not run: %s" % e, file=sys.stderr)
             return 2
         return run_check(a.path, budget_s=a.budget, json_path=a.json_path, cache_dir=a.cache_dir, quiet=a.quiet, warm=True,
-                         jobs=a.jobs, shard=shard, shard_seed=a.shard_seed)
+                         jobs=a.jobs, shard=shard, shard_seed=a.shard_seed, defer=a.defer, defer_slowest=a.defer_slowest,
+                         times_report=a.times_report)
     if a.cmd == "keep":
         from .keep import run_keep
         model = None

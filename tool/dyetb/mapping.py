@@ -502,7 +502,7 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
         meter.update(n_done)
         est = getattr(progress, "estimator", None)
         if est is not None and not crashed:
-            est.batch(batch, run.tests, st)
+            est.batch(batch, run.tests, st, "batch %d of %d" % (i + 1, len(batches)))
         return {"tests": run.tests, "bl": bl, "braw": braw, "bm": bm, "bc": bc, "st": st, "crashed": crashed,
                 "modules": mo, "tail": run.stderr_tail[-2000:]}
 

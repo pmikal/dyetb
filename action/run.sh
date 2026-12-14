@@ -13,7 +13,7 @@ echo "dyetb: path=$P mode=$DYETB_MODE budget=$DYETB_BUDGET base=${DYETB_BASE:-<n
 
 args=()
 if [ "$DYETB_MODE" = warm ]; then
-  cmd=(python -m dyetb warm "$P" --budget "$DYETB_BUDGET" --json "$OUT/report.json")
+  cmd=(python -m dyetb warm "$P" --budget "$DYETB_BUDGET" --json "$OUT/report.json" --times-report "$OUT/mapping-times.txt")
 else
   # The base. Given: the `base` input. Default on a pull request: the first parent of the merge commit
   # actions/checkout checks out (exact: the base branch as merged), else the event's base sha. The event's

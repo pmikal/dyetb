@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `dyetb warm`: the time and slowest files of each finished map batch in the progress, and the mapping time of every test file in `<cache>/warm/mapping-times.json` and `.txt` (`--times-report PATH` for a copy; in the Action's artifact). `--defer PATTERN` and `--defer-slowest N` leave test files to a later warm-up; they are listed, the cache remembers them until a warm-up maps them, and until then checks do not run them and report lines only they may reach as not judged (fixture `tool/tests/defer_case`).
 - `dyetb warm` prints a labelled estimate of a cold warm-up right after collection (a range from counts, or from times measured on earlier warm-ups) and the files expected to be slowest, then a measured estimate once the first batches are mapped (fixture `tool/tests/check_estimate_case.sh`).
 - Sharded warm-up: `dyetb warm --shard K/N` maps one of N parts of the test files, split by the collected tests and `--shard-seed` and balanced by test count; `dyetb warm --merge DIR...` combines the shard caches, and a last `dyetb warm` maps what no shard finished. A matrix-job example is in the README (fixtures `tool/tests/shard_case` and `check_shard_equal.sh`).
 - Cross-commit cache: the lines a source file runs outside any test are kept as the union over every pytest run of the map, as the map built in memory has them, no longer only the last batch's.
