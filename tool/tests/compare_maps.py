@@ -1,9 +1,15 @@
 """Compare what two dyetb caches hold, without timings: the cross-commit map entries (one per test
 file), the lines run at import, and the screening entries. Prints EQUAL or the first differences.
-Usage: python compare_maps.py CACHE_A CACHE_B"""
+--effective: per map entry, compare only the tests, their outcomes and the lines each runs, leaving
+out which modules its collection imported first (that depends on how test files were batched).
+Usage: python compare_maps.py [--effective] CACHE_A CACHE_B"""
 import json
 import os
 import sys
+
+
+EFFECTIVE = "--effective" in sys.argv
+ARGS = [a for a in sys.argv[1:] if a != "--effective"]
 
 
 def load(root):
@@ -16,7 +22,9 @@ def load(root):
             with open(p) as fh:
                 v = json.load(fh)
             kind = os.path.relpath(p, root).split(os.sep)[2]
-            if kind == "map":
+            if kind == "map" and EFFECTIVE:
+                v = {"clean": {n: t.get("outcome") for n, t in v["clean"].items()}, "lines": v["lines"]}
+            elif kind == "map":
                 v = {"clean": {n: t.get("outcome") for n, t in v["clean"].items()}, "lines": v["lines"],
                      "collect": v.get("collect"), "measured": v.get("measured"),
                      "modules": {k: m for k, m in v.get("modules", {}).items() if m and m.startswith("@dyetb-copy@")}}
@@ -24,7 +32,7 @@ def load(root):
     return out
 
 
-a, b = load(sys.argv[1]), load(sys.argv[2])
+a, b = load(ARGS[0]), load(ARGS[1])
 diff = sorted(set(a) ^ set(b)) + sorted(k for k in set(a) & set(b) if a[k] != b[k])
 kinds = {}
 for k in a:

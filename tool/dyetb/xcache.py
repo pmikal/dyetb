@@ -58,6 +58,7 @@ class XCache:
         self.root = ws_root
         self.dir = os.path.join(cache_root, "xc", env_key()) if (cache_root and enabled) else None
         self._sha = {}
+        self._imp_lock = threading.Lock()
         self._dirs = None
         self.map_hits = self.map_misses = self.screen_hits = self.screen_misses = 0
         self.sources = sorted(self._sources()) if self.dir else []
@@ -156,8 +157,14 @@ class XCache:
         return None if e is None else set(e)
 
     def put_imp(self, rel, lines):
+        """Lines run outside any test: what one pytest process ran depends on which test files it
+        collected, so the entry keeps the union of every run's lines (as the map built in memory does),
+        never only the last run's."""
         if self.on and self.sha(rel) is not None:
-            self._put("imp", hashlib.sha256(("%s|%s" % (rel, self.sha(rel))).encode()).hexdigest()[:24], sorted(lines))
+            key = hashlib.sha256(("%s|%s" % (rel, self.sha(rel))).encode()).hexdigest()[:24]
+            with self._imp_lock:
+                old = self._get("imp", key) or []
+                self._put("imp", key, sorted(set(old) | set(lines)))
 
     # ---- screening ------------------------------------------------------------------------
     def _skey(self, nodeid):

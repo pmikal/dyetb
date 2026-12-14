@@ -189,7 +189,7 @@ def map_digest(cm):
     collection first imported a module depends on how files were batched, so that bookkeeping
     (cm.collect) is left out: it only feeds the crediting, which is already in `lines`."""
     obj = {"clean": {n: v.get("outcome") for n, v in cm.clean.items()},
-           "lines": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in cm.lines.items()},
+           "lines": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in cm.lines.items() if per},
            "import_only": {r: sorted(v) for r, v in cm.import_only.items() if v}}
     return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:16]
 

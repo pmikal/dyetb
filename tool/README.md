@@ -310,6 +310,87 @@ jobs:
 
 **Parallel mapping.** The coverage map runs its batches of test files in several worker processes at once, by default one per CPU the runner gives dyetb. Set the number with `--jobs N` (`dyetb check` and `dyetb warm`), the `DYETB_JOBS` environment variable, or the Action's `jobs` input. `--jobs 1` maps one batch at a time, as before. Each worker runs pytest in its own copy of the repo, so tests that write files inside the repo do not meet. Pytest runs in a worker's copy have `DYETB_WORKER` set to the worker's number, 1 and up. In the main copy it is not set, so treat a missing value as 0. Tests that share something outside the repo, such as one database, can use it to pick their own, like `PYTEST_XDIST_WORKER` under pytest-xdist. If they cannot, use `--jobs 1`. A batch holds at most 20 test files, so a run the budget stops loses at most one batch per worker. The results are merged in batch order. With the same batches, the map is the same however many workers built it. The report's `map.digest` lets you compare two maps: it covers which tests run which lines, test outcomes and lines run only at import, without timings.
 
+**Sharded warm-up.** A first warm-up that is too long for one job can be split across matrix jobs:
+1. `dyetb warm --shard K/N` maps and screens only the K-th of N parts of the test files.
+2. `dyetb warm --merge DIR...` combines the shards' cache folders into `--cache-dir`.
+3. One `dyetb warm` without `--shard` then maps whatever no shard finished, for example a shard its budget stopped, and says whether the warm-up is complete.
+
+The split depends only on the commit's collected tests and `--shard-seed` (default 0), so every job of a run computes the same split without coordination. Each test file is in exactly one part, and the parts are balanced by test count. A merge only adds entries: cache entries are keyed on content, so the same key holds the same result in every shard. Parallel mapping (`--jobs`) works inside each shard too. The shards must run with the same Python and packages. If they did not, the merge says so, and only matching entries count.
+
+```yaml
+name: dyetb warm-up (sharded)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4          # pin full commit SHAs here and below
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/checkout@v4
+        with:
+          repository: pmikal/dyetb
+          ref: <reviewed commit SHA>
+          path: .dyetb-src
+          persist-credentials: false
+      - run: |
+          pip install -r requirements.txt        # your project's own install
+          pip install ./.dyetb-src/tool
+          dyetb warm --shard ${{ matrix.shard }}/4 --budget 240m --cache-dir .dyetb/cache
+      - if: always()                           # a shard stopped by its budget still hands on its progress
+        uses: actions/upload-artifact@v4
+        with:
+          name: dyetb-shard-${{ matrix.shard }}
+          path: .dyetb/cache
+          include-hidden-files: true
+  merge:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/checkout@v4
+        with:
+          repository: pmikal/dyetb
+          ref: <reviewed commit SHA>
+          path: .dyetb-src
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dyetb-shard-*
+          path: shards
+      - run: |
+          pip install -r requirements.txt
+          pip install ./.dyetb-src/tool
+          dyetb warm --merge shards/* --cache-dir .dyetb/cache
+          dyetb warm --budget 90m --cache-dir .dyetb/cache
+          dyetb cache-status --cache-dir .dyetb/cache
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .dyetb/cache
+          key: dyetb-warm-${{ runner.os }}-py3.12-${{ github.run_id }}
+```
+
+Pull request runs restore that cache by its prefix (`dyetb-warm-${{ runner.os }}-py3.12-`). Use the same Python and install in every job.
+
 **Feedback (optional, `feedback: true`).**
 1. Each finding is also posted as a comment on its line, inviting 👍 (useful) or 👎 (not useful).
 2. On the next run on that pull request, the action reads the reactions and turns them into dyetb marks (`.dyetb/marks.jsonl`, in the runner's checkout only), so a 👎 finding is hidden.

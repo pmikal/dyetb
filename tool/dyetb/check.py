@@ -179,12 +179,13 @@ def _stmt_lines(models, changes):
 def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, out=None, cap_factor=7,
               use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
               progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
-              tasks_dir=None, suite=None, jobs=0):
+              tasks_dir=None, suite=None, jobs=0, shard=None, shard_seed=0):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break."""
     if warm:
         all_lines, full, cross_commit, use_cache = True, False, True, True
+    shard = shard if warm else None      # (k, n): this warm-up maps the k-th of n balanced parts (warmshard.py)
     out = out or sys.stdout
     t_start = time.perf_counter()
     # time kept back for finishing after the last run is stopped (writing the report, removing the
@@ -294,7 +295,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             lines.append("  No break was tried; this is not a check.")
         report["warm"] = {k: wst.get(k) for k in ("complete", "map", "screening", "estimate_s", "estimate_basis")}
         if cache is not None and cache.dir:
-            warmstatus.write_status(os.path.dirname(cache.dir), os.path.basename(cache.dir), root, wst)
+            warmstatus.write_status(os.path.dirname(cache.dir), os.path.basename(cache.dir)
+                                    + ("" if shard is None else ".shard-%d-of-%d" % shard), root, wst)
         return "\n".join(lines)
 
     cache = None
@@ -382,6 +384,21 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             named = _name_matcher(changes)
             narrow = sorted(narrow, key=lambda f: (not named(f), dist.get(f, 99), f))
             wide = sorted(wide, key=lambda f: (not named(f), dist.get(f, 99), f))
+            if shard is not None:
+                from .warmshard import split
+                parts = split(wide, got["collected"], shard[1], shard_seed)
+                mine = set(parts[shard[0] - 1])
+                report["shard"] = {"k": shard[0], "n": shard[1], "seed": shard_seed, "test_files": len(mine),
+                                   "of": len(wide), "files": sorted(mine),
+                                   "tests": sum(1 for x in got["collected"] if x.split("::", 1)[0] in mine)}
+                pg.note("shard %d of %d (seed %d): %d of %d test files, %d tests" % (
+                    shard[0], shard[1], shard_seed, len(mine), len(wide), report["shard"]["tests"]))
+                wide = [f for f in wide if f in mine]
+                narrow = [f for f in narrow if f in mine]
+                if not wide:
+                    report["warm"] = {"complete": True, "shard_empty": True}
+                    return finish(0, "dyetb warm: shard %d of %d has no test files (%d test files reach the code, "
+                                     "split %d ways). Nothing to map; this is not a check." % (shard[0], shard[1], sum(map(len, parts)), shard[1]))
         ext = read_external(coverage_data, ws, list(changes)) if coverage_data else None
         report["selection"] = {"narrow_test_files": None if narrow is None else len(narrow),
                                "wide_test_files": None if wide is None else len(wide),
@@ -522,10 +539,13 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 resumed.append("%d of %d screening runs were already done" % (sc["runs_from_cache"], SCREEN_RUNS))
             return finish(0, "dyetb warm: mapped %d tests in %s test files and screened %d (%d set aside) in %.0fs.\n"
                              "%s"
-                             "  The warm-up is complete. Stored in the cache at %s. No break was tried; this is not a check."
+                             "  The warm-up is complete%s. Stored in the cache at %s. No break was tried; this is not a check."
                           % (len(cmap.clean), report["warm"]["test_files_mapped"], len(screen), len(set_aside),
                              time.perf_counter() - t_start,
-                             ("  Resumed from a partial cache: %s.\n" % "; ".join(resumed)) if resumed else "", cache.dir))
+                             ("  Resumed from a partial cache: %s.\n" % "; ".join(resumed)) if resumed else "",
+                             "" if shard is None else " for shard %d of %d" % shard, cache.dir)
+                          + ("" if shard is None else "\n  Merge the shard caches with dyetb warm --merge, then run dyetb warm once "
+                             "without --shard: it maps only what no shard mapped."))
 
         # Fork server: later runs start from a process that has already imported
         # pytest and the third-party modules (never the project's own code).

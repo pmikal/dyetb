@@ -1,5 +1,6 @@
 """dyetb: tests your tests."""
 import argparse
+import os
 import re
 import sys
 
@@ -57,6 +58,12 @@ def main(argv=None):
     w.add_argument("--json", dest="json_path")
     w.add_argument("--cache-dir", help="where to keep the map and screening cache (default: .dyetb/cache)")
     w.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+    w.add_argument("--shard", metavar="K/N",
+                   help="map only the K-th of N balanced parts of the test files (one matrix job each); then --merge")
+    w.add_argument("--shard-seed", type=int, default=0, metavar="S",
+                   help="seed for the shard split (every shard of one run must use the same; default 0)")
+    w.add_argument("--merge", nargs="+", metavar="DIR",
+                   help="combine the cache folders of finished shards into --cache-dir (default .dyetb/cache); maps nothing")
     w.add_argument("--jobs", type=int, default=0, metavar="N",
                    help="map test files in N worker processes at once, each in its own copy of the repo "
                         "(default: DYETB_JOBS, else the number of CPUs; 1: one at a time)")
@@ -141,8 +148,19 @@ def _dispatch(a):
         return run_verify(a.path, a.finding_id, a.test_file, tasks_dir=a.tasks_dir, budget_s=a.budget, json_path=a.json_path)
     if a.cmd == "warm":
         from .check import run_check
+        from .warmshard import parse_shard, run_merge
+        if a.merge:
+            if a.shard:
+                print("dyetb could not run: use either --shard or --merge", file=sys.stderr)
+                return 2
+            return run_merge(a.merge, a.cache_dir or os.path.join(os.path.abspath(a.path), ".dyetb", "cache"))
+        try:
+            shard = parse_shard(a.shard) if a.shard else None
+        except ValueError as e:
+            print("dyetb could not run: %s" % e, file=sys.stderr)
+            return 2
         return run_check(a.path, budget_s=a.budget, json_path=a.json_path, cache_dir=a.cache_dir, quiet=a.quiet, warm=True,
-                         jobs=a.jobs)
+                         jobs=a.jobs, shard=shard, shard_seed=a.shard_seed)
     if a.cmd == "keep":
         from .keep import run_keep
         model = None
