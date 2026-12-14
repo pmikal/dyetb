@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Docs: what belongs in the cache key and what discards a cache or an entry, and how to keep several Python versions apart (each interpreter with its own coverage install). Later work is listed in `docs/ROADMAP.md`.
 - Cache compatibility: a new dyetb version or commit reuses an existing cache unless the cache format changed. The cache keys (and the Action's cache key) no longer hold dyetb's version, and existing caches keep their keys. Each run says at start-up whether the cache was reused, empty or discarded, and why, naming the format, Python or packages that changed; `cache-info.json` records them (fixture `tool/tests/check_cache_compat_case.sh`).
 - Every `dyetb check` result states the cache state: complete, partial with percent, cold, off or not needed (`Cache: ...` line, `cache_state` in the JSON, the Action's comment and shadow records). With a cold or partial cache and nothing judged, the first line says so (fixture `tool/tests/check_cache_state_case.sh`).
 - `--stop-before` (Action input `stop-before`): dyetb stops its work this long before the budget ends, so the cache save after it always has time; `dyetb warm` keeps 10% of its budget by default and says so when it stops. A warm-up that ends on its budget keeps its progress (fixture `tool/tests/check_stop_case.sh`).

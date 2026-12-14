@@ -91,6 +91,10 @@ Start with the [read-only GitHub Actions workflow](examples/shadow.yml). It obse
 
 **Preview.** Start with `check` and `verify`. Observation is in preview. Intent generation, attribution and suite analysis are experimental. Large suites can exhaust the budget before a verdict. A check that judges nothing never exits successfully. [CLI reference and limitations](tool/README.md)
 
+## Later work
+
+Planned but not scheduled: [docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## Credits
 
 dyetb implements ideas from published research:
