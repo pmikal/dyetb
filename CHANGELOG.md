@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Every `dyetb check` result states the cache state: complete, partial with percent, cold, off or not needed (`Cache: ...` line, `cache_state` in the JSON, the Action's comment and shadow records). With a cold or partial cache and nothing judged, the first line says so (fixture `tool/tests/check_cache_state_case.sh`).
 - `--stop-before` (Action input `stop-before`): dyetb stops its work this long before the budget ends, so the cache save after it always has time; `dyetb warm` keeps 10% of its budget by default and says so when it stops. A warm-up that ends on its budget keeps its progress (fixture `tool/tests/check_stop_case.sh`).
 - `dyetb warm`: the time and slowest files of each finished map batch in the progress, and the mapping time of every test file in `<cache>/warm/mapping-times.json` and `.txt` (`--times-report PATH` for a copy; in the Action's artifact). `--defer PATTERN` and `--defer-slowest N` leave test files to a later warm-up; they are listed, the cache remembers them until a warm-up maps them, and until then checks do not run them and report lines only they may reach as not judged (fixture `tool/tests/defer_case`).
 - `dyetb warm` prints a labelled estimate of a cold warm-up right after collection (a range from counts, or from times measured on earlier warm-ups) and the files expected to be slowest, then a measured estimate once the first batches are mapped (fixture `tool/tests/check_estimate_case.sh`).

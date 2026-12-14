@@ -27,6 +27,9 @@ NOTHING = {
         "code right after catching a break), so none could be judged.",
     "the budget ran out before the first break":
         "the time budget ran out before the first break could be judged.",
+    "test files that import the changed code were deferred and are not mapped yet":
+        "test files that import the changed code were deferred from the warm-up and are not mapped yet, so the lines "
+        "they may reach were not judged (listed below).",
     "test files that import the changed code failed to collect":
         "test files that import the changed code failed to collect, so the lines they may reach were not judged "
         "(listed below).",
@@ -71,6 +74,13 @@ def render():
     unrel = rep.get("not_judged_unreliable", [])
     b = rep.get("budget", {})
     tried, possible = b.get("breaks_tried", len(rep.get("breaks", []))), b.get("breaks_possible")
+    cs = rep.get("cache_state") or {}
+    if cs.get("state") in ("cold", "partial") and not any(x.get("status") in ("caught", "survived", "unstable")
+                                                           for x in rep.get("breaks", [])):
+        L.append("**%s, nothing judged.** This is not \"no weak tests\": the cache did not have the coverage map this change "
+                 "needs, and building it used the time. A warm-up (`mode: warm`) fills the cache." %
+                 ("Cold cache" if cs["state"] == "cold" else "Partial cache (%d%% mapped earlier)" % cs["percent"]))
+        L.append("")
     if kind == "findings":
         L.append("**%d finding%s.** dyetb broke these changed lines on purpose and no test noticed."
                  % (len(findings), "" if len(findings) == 1 else "s"))
@@ -167,6 +177,8 @@ def render():
         facts.append("%s of %s breaks tried" % (tried, possible))
     if tm.get("total_s") is not None:
         facts.append("dyetb time %ss of a %s budget" % (tm["total_s"], os.environ.get("DYETB_BUDGET", "?")))
+    if cs.get("state"):
+        facts.append("cache %s" % (cs["state"] if cs["state"] != "partial" else "partial, %d%%" % cs["percent"]))
     if xc:
         facts.append("cache: %d of %d test files' maps and %d of %d tests' screening reused"
                      % (xc.get("map_hits", 0), xc.get("map_hits", 0) + xc.get("map_misses", 0),

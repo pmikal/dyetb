@@ -246,7 +246,7 @@ The 30-minute timeout leaves room for setup after a 20-minute budget. Do not run
 | `feedback` | `false` | `true`: reactions on findings become marks (see below) |
 | `cache` | `true` | restore and save the map and screening cache. Shadow mode only restores. |
 
-**The comment** opens with one line that says what happened:
+**The comment** opens with one line that says what happened. When the cache was cold or partial and nothing was judged, it says that first ("Cold cache, nothing judged"), so an empty result is not read as "no weak tests". Otherwise it is one of:
 - the findings, each with its id;
 - no findings;
 - the budget ran out, which is not a pass;
@@ -310,6 +310,15 @@ jobs:
 ### Large repositories
 
 **Parallel mapping.** The coverage map runs its batches of test files in several worker processes at once, by default one per CPU the runner gives dyetb. Set the number with `--jobs N` (`dyetb check` and `dyetb warm`), the `DYETB_JOBS` environment variable, or the Action's `jobs` input. `--jobs 1` maps one batch at a time, as before. Each worker runs pytest in its own copy of the repo, so tests that write files inside the repo do not meet. Pytest runs in a worker's copy have `DYETB_WORKER` set to the worker's number, 1 and up. In the main copy it is not set, so treat a missing value as 0. Tests that share something outside the repo, such as one database, can use it to pick their own, like `PYTEST_XDIST_WORKER` under pytest-xdist. If they cannot, use `--jobs 1`. A batch holds at most 20 test files, so a run the budget stops loses at most one batch per worker. The results are merged in batch order. With the same batches, the map is the same however many workers built it. The report's `map.digest` lets you compare two maps: it covers which tests run which lines, test outcomes and lines run only at import, without timings.
+
+**Cache state.** Every `dyetb check` result states how much of the coverage map it needed was in the cache when it started:
+- complete;
+- partial, with the percent of the test files it needed that were mapped earlier;
+- cold, when none were;
+- off (`--no-cache`);
+- not needed, when no test had to run.
+
+The state is the line `Cache: ...` in the text report and `cache_state` in the JSON, and the Action's comment and shadow records carry it too. With a cold or partial cache and nothing judged, the first line says so: `dyetb check: cold cache, nothing judged. This is not "no weak tests": ...`. That is what a pull request run sees before the first complete warm-up: it spends its budget building the map and judges nothing.
 
 **Save before the limit.** A warm-up that ends on its budget keeps its progress. Every test file mapped and every screening run finished is in the cache, and the next warm-up continues from there. That only helps if the cache is saved, and the save is a step after dyetb in the same job. So `dyetb warm` stops its work `--stop-before` before the budget ends: by default 10% of the budget, given in minutes (`--stop-before 20`) or with a unit (`--stop-before 90s`). It then exits 3 and says it stopped early so the cache can be saved. Give the job a `timeout-minutes` above the budget plus setup. GitHub-hosted jobs stop at 360 minutes, and a job cancelled at its time limit runs no save step. With the example's 300-minute manual budget, the work stops by 270 minutes. A pytest run the stop cuts short loses only its own batch, at most 20 test files. `dyetb check` has the same option and keeps its small margin by default (2% of the budget, 1 to 30 s).
 

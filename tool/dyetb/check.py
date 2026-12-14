@@ -34,6 +34,55 @@ BUDGET = 3
 NOTHING_JUDGED = 4
 JUDGED = ("caught", "survived", "unstable")      # a break some test actually judged
 
+
+def _cache_state(minfo, cache):
+    """How much of the map this check needed was in the cache when it started: complete, partial
+    (with percent) or cold; off with --no-cache. Counted in test files (cross-commit cache), else in
+    batches of test files (the per-commit cache)."""
+    if cache is None or not cache.dir:
+        return {"state": "off"}
+    xc = bool(minfo.get("cross_commit"))
+    total = minfo.get("test_files") if xc else (minfo.get("batches", 0) + (0 if minfo.get("complete") else 1))
+    if not isinstance(total, int) or total <= 0:
+        return {"state": "not needed", "why": "no test file to map"}
+    have = min(minfo.get("from_cache", 0), total)
+    unit = "test files" if xc else "batches of test files"
+    if have >= total:
+        st = {"state": "complete", "percent": 100}
+    elif have == 0:
+        st = {"state": "cold", "percent": 0}
+    else:
+        st = {"state": "partial", "percent": max(1, min(99, int(100 * have / total)))}
+    return {**st, "mapped_earlier": have, "needed": total, "unit": unit}
+
+
+def _cache_line(cs):
+    """One line for the cache state (every check result has it)."""
+    s = cs.get("state")
+    if s == "off":
+        return "Cache: off (--no-cache): everything was mapped in this run."
+    if s == "not needed":
+        return "Cache: not needed (%s)." % cs.get("why", "no test was run")
+    if s is None:
+        return "Cache: not known (the budget ended before the coverage map started)."
+    what = "%d of the %d %s this change needs were mapped earlier" % (cs["mapped_earlier"], cs["needed"], cs["unit"])
+    if s == "complete":
+        return "Cache: complete (%s)." % what
+    if s == "cold":
+        return "Cache: cold (none of the %d %s this change needs was mapped earlier)." % (cs["needed"], cs["unit"])
+    return "Cache: partial, %d%% (%s)." % (cs["percent"], what)
+
+
+def _cache_first_line(report):
+    """With a cold or partial cache and nothing judged, the first line says so: an empty result then
+    is not "no weak tests"."""
+    cs = report.get("cache_state") or {}
+    if cs.get("state") not in ("cold", "partial") or any(x.get("status") in JUDGED for x in report.get("breaks", [])):
+        return None
+    head = "cold cache" if cs["state"] == "cold" else "partial cache (%d%% mapped earlier)" % cs["percent"]
+    return ("dyetb check: %s, nothing judged. This is not \"no weak tests\": a warm-up (dyetb warm) fills the cache "
+            "so checks spend their budget on breaks." % head)
+
 DECLARATIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom)
 
 
@@ -245,7 +294,9 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     if not changes and not no_code:
         report.update({"files": {}, "breaks": [], "findings": [], "exit": NOTHING_JUDGED,
                        "nothing_judged": "no changed Python lines outside tests"})
+        report["cache_state"] = {"state": "not needed", "why": "no changed Python lines, so no test was run"}
         print("dyetb check: no changed Python lines outside tests (base: %s, %s)." % (base_ref, how), file=out)
+        print("  " + _cache_line(report["cache_state"]), file=out)
         if report.get("outside_source"):
             print("  %d changed .py file%s outside the source paths in %s, not checked: %s."
                   % (len(report["outside_source"]), "" if len(report["outside_source"]) == 1 else "s", cfg.where,
@@ -268,6 +319,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 filtered[why] = filtered.get(why, 0) + 1
         report.update({"files": files, "filtered_lines_by_rule": filtered, "breaks": [], "findings": [],
                        "short_circuit": True, "exit": NOTHING_JUDGED,
+                       "cache_state": {"state": "not needed", "why": "no changed line can be broken, so no test was run"},
                        "nothing_judged": "no changed line can be broken",
                        "timing": {"total_s": round(time.perf_counter() - t_start, 2)}})
         _categorize(files, models, changes)
@@ -337,6 +389,10 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         tm["total_s"] = round(time.perf_counter() - t_start, 2)
         report["exit"] = code
         note = keep_note(ws, code, report)
+        if msg and not warm:
+            report.setdefault("cache_state", {"state": None})
+            first = _cache_first_line(report)
+            msg = ((first + "\n") if first else "") + msg + "\n  " + _cache_line(report["cache_state"])
         if msg:
             print(msg, file=out)
             if note:
@@ -507,6 +563,9 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             wst["map"]["from_earlier_runs"] = minfo.get("from_cache", 0)
             pg.end("coverage map", "%d of %d test files mapped%s" % (
                 minfo.get("files_mapped", 0), len(wide), "" if minfo["complete"] else " (the budget ended)"))
+        if not warm:
+            report["cache_state"] = _cache_state(minfo, cache) if ext is None else {"state": "not needed",
+                                                                                    "why": "existing coverage data used"}
         report["map"] = {**minfo, "tests": len(cmap.clean),
                          "not_passing_clean": sorted(n for n, r in cmap.clean.items() if r["outcome"] != "passed"),
                          "outside_copy": cmap.outside_copy}
@@ -1901,6 +1960,7 @@ def _print_short(r, out):
     execu = sum(f["executable"] for f in files.values())
     p("dyetb check: %s (%d with code) in %s (base: %s)" % (n_(changed, "changed line"), execu, n_(len(files), "file"), r["base_how"]))
     p("  No changed line can be broken, so no test was run (%.0f s)." % r["timing"]["total_s"])
+    p("  " + _cache_line(r.get("cache_state") or {"state": "not needed"}))
     p("  No break was tried, so nothing was measured. This is not a pass (exit %d)." % r["exit"])
     nf = sum(r["filtered_lines_by_rule"].values())
     if nf:
@@ -1976,7 +2036,11 @@ def _print_report(r, out):
     p = lambda *a: print(*a, file=out)
     execu = sum(f["executable"] for f in files.values())
     lines_word = lambda ls: "line" if len(ls) == 1 else "lines"
+    first = _cache_first_line(r)
+    if first:
+        p(first)
     p("dyetb check: %s (%d with code) in %s (base: %s)" % (n_(changed, "changed line"), execu, n_(len(files), "file"), r["base_how"]))
+    p("  " + _cache_line(r.get("cache_state") or {"state": None}))
     if r.get("setup"):
         p("  Setup %s" % r["setup"])
     if (r.get("fork_server") or {}).get("dropped"):

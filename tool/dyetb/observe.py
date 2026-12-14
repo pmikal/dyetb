@@ -123,7 +123,9 @@ def measurement(report, rc):
                 lines={k: lines[k] for k in LINE_COUNTS},
                 timing={k: report["timing"][k] for k in TIMINGS if k in report.get("timing", {})},
                 cache={k: report["cache"][k] for k in ("hits", "misses", "warm")
-                       if k in report.get("cache", {})})
+                       if k in report.get("cache", {})},
+                cache_state=(report.get("cache_state") or {}).get("state"),
+                cache_percent=(report.get("cache_state") or {}).get("percent"))
 
 
 def _intent(a, start, metrics, out):
