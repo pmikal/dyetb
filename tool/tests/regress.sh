@@ -1,7 +1,7 @@
 #!/bin/sh
 # dyetb regression set: check fixture, flaky case, widen case, progress case, p3 six times, mutmut cross-check,
 # the monorepo case, the kept-logs/budget-cut/display-cap cases, the nothing-judged case, the order case,
-# the warm case (fixture and example p4), the collection, config, agent, new-file, lazy-init, subprocess, subprocess-helper, collect-crash, subprocess-flaky and fork cases, keep fixture, audit fixture, and the five example apps.
+# the warm case (fixture and example p4), the collection, config, agent, new-file, lazy-init, subprocess, subprocess-helper, collect-crash, subprocess-flaky, widen-flaky, norecurse, warm-progress and fork cases, keep fixture, audit fixture, and the five example apps.
 # Usage (from the repo root): tool/tests/regress.sh [OUT]   (default regress-out)
 set -u
 OUT=${1:-regress-out}
@@ -67,6 +67,8 @@ mkdir -p $OUT/widen-flaky-case
 $RUN dyetb-tool:1 sh /h/check_widen_flaky_case.sh /out/widen-flaky-case > $OUT/widen-flaky-case/check.txt 2>&1 || true
 mkdir -p $OUT/norecurse-case
 $RUN dyetb-tool:1 sh /h/check_norecurse_case.sh /out/norecurse-case > $OUT/norecurse-case/check.txt 2>&1 || true
+mkdir -p $OUT/warm-progress-case
+$RUN -v "$PWD/action":/action:ro dyetb-tool:1 sh /h/check_warm_progress_case.sh /out/warm-progress-case > $OUT/warm-progress-case/check.txt 2>&1 || true
 mkdir -p $OUT/fork-case
 $RUN dyetb-tool:1 sh /h/check_fork_case.sh /out/fork-case > $OUT/fork-case/check.txt 2>&1 || true
 TOOL=$TOOL sh tool/tests/audit_fixture_env.sh "$OUT/audit-fixture" > "$OUT/audit-fixture.log" 2>&1 || true

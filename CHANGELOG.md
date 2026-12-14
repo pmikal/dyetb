@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `dyetb warm` reports its progress: each phase as it starts and ends with the elapsed time, the coverage map in test files done of the total, and each screening run in tests done of the total. When the budget ends first, it says what was finished, what remains and an estimate of the time still needed. A warm-up resumed from a partial cache says how much was already done. Screening now keeps each finished run, so a cut warm-up continues from the next run.
+- `dyetb cache-status`: how complete the warm cache is for the current commit (map and screening, counts and percent) and its age.
+- Action, warm mode: progress in the job log, and the summary with the cache status on the job summary page. A warm-up cut by the budget is reported as `budget`, no longer as a failure. The warm-up workflow example takes a manual run with a long budget for the first install.
 - `dyetb check`: a test file left out by pytest's own default norecursedirs (for example `build/`) is reported as "pytest's default (norecursedirs)", and as the repo's pytest configuration only when the repo set it. Report text only (fixture `tool/tests/norecurse_case`).
 - `dyetb check`: in the wider check, a survivor whose new catch does not repeat is "unstable", never "no test noticed", the same rule as for every other judge (fixture `tool/tests/widen_flaky_case`).
 - Trace candidate fixes and replay historical changes with `attribute`, `replay` and `compare`. Combine aggregate counts with `digest`.

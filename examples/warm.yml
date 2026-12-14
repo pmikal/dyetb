@@ -4,13 +4,17 @@ name: dyetb warm
 on:
   schedule:
     - cron: '17 3 * * *'
-  workflow_dispatch:
+  workflow_dispatch:          # first install: run it once by hand, with a long budget
+    inputs:
+      budget:
+        description: Time dyetb may spend. The first warm-up of a large suite needs a long one.
+        default: 300m
 permissions:
   contents: read
 jobs:
   warm:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 345      # GitHub-hosted jobs stop at 360; the budget does not include setup
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,4 +22,4 @@ jobs:
       - uses: pmikal/dyetb@main
         with:
           mode: warm
-          budget: 100m
+          budget: ${{ inputs.budget || '100m' }}   # the manual run's input, else 100m

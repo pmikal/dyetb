@@ -262,6 +262,21 @@ The JSON report, the text report, dyetb's progress log and, after a failure, dye
 
 **Warm-up.** A second workflow builds the full map and the screening for `main` and saves them to the cache. Pull request runs restore it and redo only what changed. It is report only and never breaks code. `dyetb warm` is the same thing on the command line.
 
+Warm mode reports its progress in the job log as it goes:
+- each phase (collecting, coverage map, flaky screening) as it starts and ends, with the elapsed time;
+- the coverage map in test files done of the total, at every 5% and at least every 2 minutes;
+- each screening run (run 1, 2 and 3), in tests done of the total.
+
+The step's summary goes to the job log and to the job summary page, with the cache status. When the budget ends first, the summary says what was finished, what remains, and an estimate of the time still needed, labelled as an estimate. The finished parts are saved, and the next warm-up says it is resuming and how much was already done. `dyetb cache-status` shows the same on the command line: how complete the cache is for the current commit (map and screening, as counts and percent) and how old it is.
+
+### First install
+
+Run the warm-up once by hand before relying on pull request runs. Without it, the first pull request runs build the map and the screening themselves and can spend their whole budget on it. In the repository's Actions tab, open the warm-up workflow and use **Run workflow**. The manual run takes a long budget (300 minutes by default, set in the form). Read the job summary page when it ends.
+- If it says the warm-up is complete, the cache is ready.
+- If the budget ended first, run it again: it continues where the last run stopped.
+
+After that, the nightly run and each push to `main` only update what changed: test files that ran a changed file are mapped again, and tests whose own files changed are screened again.
+
 ```yaml
 name: dyetb warm-up
 on:
@@ -269,19 +284,25 @@ on:
     branches: [main]
   schedule:
     - cron: "17 3 * * *"
-  workflow_dispatch:
+  workflow_dispatch:          # first install: run it once by hand, with a long budget
+    inputs:
+      budget:
+        description: Time dyetb may spend. The first warm-up of a large suite needs a long one.
+        default: 300m
 permissions:
   contents: read
 jobs:
   warm:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 345      # GitHub-hosted jobs stop at 360; the budget does not include setup
     steps:
       - uses: actions/checkout@v4
-      - uses: pmikal/dyetb@ef73b5e3ee5b0c6a471c01f8c336b2c12047d692
+        with:
+          persist-credentials: false
+      - uses: pmikal/dyetb@main     # pin a reviewed commit SHA
         with:
           mode: warm
-          budget: 100m
+          budget: ${{ inputs.budget || '100m' }}   # the manual run's input, else 100m
 ```
 
 **Feedback (optional, `feedback: true`).**

@@ -25,8 +25,9 @@ CONFIG_FILES = ("pyproject.toml", "setup.cfg", "pytest.ini", "tox.ini")
 
 
 class Progress:
-    def __init__(self, t0, stream=None, quiet=False):
-        self.t0, self.stream, self.quiet = t0, stream or sys.stderr, quiet
+    """detail (dyetb warm): also print when each phase ends, and progress inside the long phases."""
+    def __init__(self, t0, stream=None, quiet=False, detail=False):
+        self.t0, self.stream, self.quiet, self.detail = t0, stream or sys.stderr, quiet, detail
         self.phases = []
 
     def elapsed(self):
@@ -41,6 +42,47 @@ class Progress:
     def note(self, msg):
         if not self.quiet:
             print("dyetb [%6.1fs]   %s" % (self.elapsed(), msg), file=self.stream, flush=True)
+
+    def end(self, name, detail=""):
+        """The end of a phase, with the time it took (printed only with detail)."""
+        e = self.elapsed()
+        start = next((p["start_s"] for p in reversed(self.phases) if p["phase"] == name), None)
+        for p in reversed(self.phases):
+            if p["phase"] == name and "end_s" not in p:
+                p["end_s"] = round(e, 2)
+                break
+        if self.detail and not self.quiet:
+            took = "" if start is None else " in %.1fs" % (e - start)
+            print("dyetb [%6.1fs] %s: done%s%s" % (e, name, took, (": " + detail) if detail else ""),
+                  file=self.stream, flush=True)
+
+
+class Meter:
+    """Progress inside a long phase: a line at every 5% of `total` and at least every 2 minutes
+    (printed only with Progress.detail)."""
+    STEP, EVERY = 0.05, 120.0
+
+    def __init__(self, progress, label, total, unit, done=0):
+        self.pg, self.label, self.total, self.unit = progress, label, max(0, total), unit
+        self.done = done
+        self.last_t = time.perf_counter()
+        self.next = self._next(done)
+
+    def _next(self, done):
+        if not self.total:
+            return 1.0
+        return (int(done / self.total / self.STEP + 1e-9) + 1) * self.STEP
+
+    def update(self, done, force=False):
+        done = min(max(done, self.done), self.total)
+        self.done = done
+        now = time.perf_counter()
+        frac = done / self.total if self.total else 1.0
+        if force or frac >= self.next - 1e-9 or now - self.last_t >= self.EVERY:
+            self.last_t = now
+            self.next = self._next(done)
+            if self.pg.detail:
+                self.pg.note("%s: %d of %d %s done (%d%%)" % (self.label, done, self.total, self.unit, int(100 * frac)))
 
 
 def state_key(root):
@@ -88,6 +130,16 @@ class Cache:
                 pass
         self.misses += 1
         return None
+
+    def peek(self, kind, parts):
+        """Like get, without counting a hit or a miss (partial results)."""
+        if not self.dir:
+            return None
+        try:
+            with open(self._path(kind, parts)) as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return None
 
     def put(self, kind, parts, value):
         if not self.dir:
@@ -280,9 +332,19 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
                 meas[r] = ws.path(r)
         modules.update(mods_in(ws, e.get("modules", {})))
         startup.append(e.get("startup", 0.0))
-    if missing:
+    if missing and not progress.detail:
         progress.note("%s: %d of %d test files mapped on earlier runs; mapping %d"
                       % (label, info["from_cache"], len(test_files), len(missing)))
+    if progress.detail and test_files:
+        if not missing:
+            progress.note("%s: every test file (%d) already mapped in the cache; nothing to map" % (label, len(test_files)))
+        elif info["from_cache"]:
+            progress.note("%s: resuming from a partial cache: %d of %d test files (%d%%) were already mapped; mapping %d"
+                          % (label, info["from_cache"], len(test_files), 100 * info["from_cache"] // len(test_files),
+                             len(missing)))
+        else:
+            progress.note("%s: nothing in the cache yet; mapping %d test files" % (label, len(missing)))
+    meter = Meter(progress, label, len(test_files), "test files", info["from_cache"])
     allsrc = sorted(set(xc.sources) | want)
     batches = _batches(missing, n_batches) if missing else []
     for i, batch in enumerate(batches):
@@ -292,7 +354,18 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
             break
         progress.note("%s: batch %d of %d (%d test files)" % (label, i + 1, len(batches), len(batch)))
         data = os.path.join(ws.tmp, "xmap-%s-%d.data" % (label.replace(" ", "-"), i))
-        run = ws.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[ws.path(r) for r in allsrc])
+        before = info["files_mapped"]
+
+        def tick(done_ids, before=before, batch=set(batch)):
+            # a file counts as done once a test of a later file has finished (files run in order)
+            seen = []
+            for n in done_ids:
+                f = n.split("::", 1)[0]
+                if f in batch and (not seen or seen[-1] != f):
+                    seen.append(f)
+            meter.update(before + max(0, len(dict.fromkeys(seen)) - 1))
+        run = ws.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[ws.path(r) for r in allsrc],
+                            tick=tick if progress.detail else None)
         if run.timed_out:
             info["complete"] = False
             info["timed_out_batch"] = i + 1
@@ -344,6 +417,7 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
         startup.append(st)
         info["batches"] += 1
         info["files_mapped"] += len(batch)
+        meter.update(info["files_mapped"])
     # lines that run when a changed module is imported: from this run, else from an earlier one
     # with the same content, else one collect-only run (it imports the test files, nothing more)
     need = [r for r in measured if r not in imp]
@@ -365,6 +439,7 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
                     imp[r] = braw[r]
                     xc.put_imp(r, braw[r])
                     meas[r] = ws.path(r)
+    info["files_seen_done"] = meter.done      # with files finished in a batch the budget cut short
     credit_collect(lines, coll)     # import-time lines: credited after every batch and cached file is merged
     for r in imp:
         imp[r] = set(imp[r]) - set(lines.get(r, {}))

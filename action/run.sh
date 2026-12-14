@@ -2,7 +2,9 @@
 # dyetb GitHub Action, the run step. Runs dyetb check (or warm), never fails on findings.
 # Writes $DYETB_OUT/{report.json,report.txt,progress.log,status.json} and step outputs
 # exit-code, kind, findings, report. kind is one of: clean, findings, budget, nothing_judged,
-# could_not_run, crashed, warm.
+# could_not_run, crashed, warm. In warm mode, budget means the warm-up was cut short: its finished
+# parts are saved, and the next warm-up continues from there. Warm mode also streams dyetb's progress
+# to the job log and writes the summary, with dyetb cache-status, to the job summary page.
 set -u
 OUT="$DYETB_OUT"; mkdir -p "$OUT"
 export TMPDIR="$RUNNER_TEMP/dyetb-tmp"; mkdir -p "$TMPDIR"     # kept logs land here
@@ -39,9 +41,36 @@ else
   cmd=(python -m dyetb check "$P" "${args[@]}" --budget "$DYETB_BUDGET" --json "$OUT/report.json")
 fi
 t0=$(date +%s)
-"${cmd[@]}" > "$OUT/report.txt" 2> "$OUT/progress.log"; rc=$?
+if [ "$DYETB_MODE" = warm ]; then
+  # progress lines go to the job log as they come, and to progress.log
+  "${cmd[@]}" > "$OUT/report.txt" 2> >(tee "$OUT/progress.log" >&2); rc=$?
+  wait
+else
+  "${cmd[@]}" > "$OUT/report.txt" 2> "$OUT/progress.log"; rc=$?
+fi
 t1=$(date +%s)
 cat "$OUT/report.txt"
+if [ "$DYETB_MODE" = warm ]; then
+  python -m dyetb cache-status "$P" --json "$OUT/cache-status.json" > "$OUT/cache-status.txt" 2>&1
+  cat "$OUT/cache-status.txt"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      echo "## dyetb warm-up"
+      echo
+      echo '```'
+      grep -v '^dyetb cannot tell' "$OUT/report.txt" | sed -e '/^$/d'
+      echo '```'
+      echo
+      echo "### Cache status"
+      echo
+      echo '```'
+      cat "$OUT/cache-status.txt"
+      echo '```'
+      echo
+      echo "dyetb wall time: $((t1 - t0)) s. The progress log is in the artifact (progress.log)."
+    } >> "$GITHUB_STEP_SUMMARY"
+  fi
+fi
 
 # A Python traceback also exits 1, like findings: findings only when the JSON report says exit 1.
 kind=$(python - "$OUT" "$rc" "$DYETB_MODE" <<'PY'
@@ -54,7 +83,7 @@ except (OSError, ValueError):
     pass
 same = rep is not None and rep.get("exit") == rc
 if mode == "warm":
-    kind = "warm" if rc == 0 and same else ("could_not_run" if rc == 2 else "crashed")
+    kind = "warm" if rc == 0 and same else ("budget" if rc == 3 and same else ("could_not_run" if rc == 2 else "crashed"))
 else:
     kind = {0: "clean", 1: "findings", 3: "budget", 4: "nothing_judged"}.get(rc) if same else None
     if kind is None:

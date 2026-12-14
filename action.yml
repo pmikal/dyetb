@@ -32,7 +32,9 @@ inputs:
   mode:
     description: >-
       "check": check the pull request (default). "warm": fill the cache for later checks, mapping and screening
-      every test, with no breaks and no comment (for the warm-up workflow).
+      every test, with no breaks and no comment (for the warm-up workflow). Warm mode streams its progress
+      to the job log and writes a summary, with the cache status, to the job summary page. A warm-up the
+      budget cuts short saves what it finished; the next one continues from there.
       "shadow": measure without comments or cache writes. Upload metrics only by default.
     default: check
   sample:

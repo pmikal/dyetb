@@ -49,6 +49,36 @@ class RunResult:
     collect_failed: dict = field(default_factory=dict)  # test file or folder pytest could not collect -> reason
 
 
+TICK_S = 5.0
+
+
+def _finished(stream):
+    try:
+        with open(stream) as fh:
+            return [ln.rstrip("\n") for ln in fh if ln.strip()]
+    except OSError:
+        return []
+
+
+def _communicate(p, timeout, tick, stream):
+    """p.communicate(timeout), calling tick(finished node ids) about every TICK_S seconds meanwhile.
+    Raises subprocess.TimeoutExpired once `timeout` has passed, as communicate does."""
+    if tick is None or not stream:
+        return p.communicate(timeout=timeout)
+    end = None if timeout is None else time.perf_counter() + timeout
+    while True:
+        wait = TICK_S if end is None else min(TICK_S, end - time.perf_counter())
+        try:
+            return p.communicate(timeout=max(0.01, wait))
+        except subprocess.TimeoutExpired:
+            if end is not None and time.perf_counter() >= end:
+                raise
+            try:
+                tick(_finished(stream))
+            except Exception:  # noqa: BLE001  (a progress line never stops a run)
+                pass
+
+
 @dataclass
 class Workspace:
     src_root: str
@@ -166,10 +196,15 @@ class Workspace:
         return "test roots: %s. Source: %s." % (roots, src)
 
     def run_pytest(self, nodeids=None, files=None, timeout=None, cov_data=None, cov_include=None,
-                   extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None):
+                   extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None, tick=None):
         """Run pytest in the copy. Tests governed by different pytest configurations (a monorepo's
         subprojects) are run in separate pytest processes, one per configuration,
-        and the results merged, so every test runs with its own subproject's settings."""
+        and the results merged, so every test runs with its own subproject's settings.
+        tick: called about every TICK_S seconds while pytest runs (not through the fork server) with
+        the node ids of the tests finished so far, for progress lines."""
+        if tick is not None and not stream:
+            fd, stream = tempfile.mkstemp(prefix="stream-", suffix=".txt", dir=self.tmp)
+            os.close(fd)
         if nodeids is not None and files is None:
             files = sorted({n.split("::", 1)[0] for n in nodeids})
         outside = []        # with configured roots: files under no root are not run
@@ -179,7 +214,7 @@ class Workspace:
                 parts = [([r.path or "."], [], r) for r in self.roots]
             elif not groups:
                 return self._run_one(nodeids, files, timeout, cov_data, cov_include, extra, stop_first, ordered,
-                                     fresh, stream, shuffle_files)
+                                     fresh, stream, shuffle_files, tick=tick)
             else:
                 parts = [(None, ["--ignore=" + g for g in groups], None)] + [([g], [], None) for g in groups]
         else:
@@ -192,7 +227,7 @@ class Workspace:
                 by.setdefault(k, []).append(f)
             if len(by) <= 1 and self.roots is None:
                 return self._run_one(nodeids, files, timeout, cov_data, cov_include, extra, stop_first, ordered,
-                                     fresh, stream, shuffle_files)
+                                     fresh, stream, shuffle_files, tick=tick)
             pos = {n: i for i, n in enumerate(nodeids or [])}
             fpos = lambda fs: min((pos.get(n, 0) for n in (nodeids or []) if n.split("::", 1)[0] in fs), default=0)
             parts = sorted(((fs, [], None if self.roots is None else self.config.root_of(fs[0])) for fs in by.values()),
@@ -204,7 +239,7 @@ class Workspace:
             ids = None if nodeids is None else [n for n in nodeids if n.split("::", 1)[0] in set(fs)]
             data = None if not cov_data else "%s.g%d" % (cov_data, i)
             r = self._run_one(ids, fs, left, data, cov_include, tuple(extra) + tuple(more), stop_first, ordered,
-                              fresh, stream, shuffle_files, root=root)
+                              fresh, stream, shuffle_files, root=root, tick=tick)
             results.append(r)
             if data:
                 datas.append(data)
@@ -233,7 +268,8 @@ class Workspace:
         return out
 
     def _run_one(self, nodeids=None, files=None, timeout=None, cov_data=None, cov_include=None,
-                 extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None, root=None):
+                 extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None, root=None,
+                 tick=None):
         """Run pytest in the copy. nodeids: run only these (by deselection). files: paths to pass
         to pytest (defaults to the files of the node ids, or the repo's own testpaths).
         stop_first: stop at the first failing test (-x). ordered: run in the order of nodeids.
@@ -294,7 +330,7 @@ class Workspace:
                 p, rc, err = None, 127, "the configured command %r could not start: %s" % (" ".join(argv), e)
             try:
                 if p is not None:
-                    out, err = p.communicate(timeout=timeout)
+                    out, err = _communicate(p, timeout, tick, stream)
                     rc = p.returncode
             except subprocess.TimeoutExpired:
                 # stop the whole process group: a child that still holds the output pipes would

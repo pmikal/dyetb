@@ -22,7 +22,7 @@ from .engine import CAUGHT, NOT_TRIED, UNRELIABLE, judge  # noqa: F401  (re-expo
 from .covmap import read_lines
 from .filter_rules import Filter
 from .imports import ImportGraph
-from .mapping import Cache, Progress, map_files, mods_in, mods_out, read_external, state_key
+from .mapping import Cache, Meter, Progress, map_files, mods_in, mods_out, read_external, state_key
 from .mutants import FileModel
 from .workspace import Workspace, keep_note, note_crash
 from .xcache import XCache
@@ -82,29 +82,54 @@ def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progre
         cached = {t for t in judges if xc.screened_ok(t)}
         getattr(cache, "from_xc", set()).update(cached)
         judges = [t for t in judges if t not in cached]
+    else:
+        cached = set()
+    info = {"tests": len(judges) + len(cached), "from_earlier_commits": len(cached), "to_screen": len(judges),
+            "runs": SCREEN_RUNS, "runs_done": 0, "runs_from_cache": 0}
+    if cache is not None:
+        cache.screen_info = info
     if not judges:
         return True, aside_cov, first
     parts = {"tests": judges, "measured": sorted(measured)}
     runs = cache.get("screen", parts) if cache else None
+    if runs is not None:
+        info["runs_done"] = info["runs_from_cache"] = SCREEN_RUNS
+        if progress.detail:
+            progress.note("screening: all %d runs for these %d tests are in the cache" % (SCREEN_RUNS, len(judges)))
     if runs is None:
-        runs = []
+        # each finished run is kept (same tests, same code), so a warm-up the budget cut short
+        # continues from the next run; every run is a separate pytest process either way
+        runs = (cache.peek("screen-run", parts) if cache else None) or []
+        runs = runs[:SCREEN_RUNS]
+        info["runs_done"] = info["runs_from_cache"] = len(runs)
+        if runs and progress.detail:
+            progress.note("screening: resuming from a partial cache: %d of %d runs for these %d tests were already done"
+                          % (len(runs), SCREEN_RUNS, len(judges)))
         clean_t = sum((durations or {}).get(t, 0.0) for t in judges) + startup
-        for i in range(SCREEN_RUNS):
+        for i in range(len(runs), SCREEN_RUNS):
             left = deadline - time.perf_counter()
             if left <= 1:
                 return False, aside_cov, first
             progress.note("screening run %d of %d (%d tests)" % (i + 1, SCREEN_RUNS, len(judges)))
             data = os.path.join(ws.tmp, "screen%d.data" % i)
+            meter = Meter(progress, "screening run %d of %d" % (i + 1, SCREEN_RUNS), len(judges), "tests")
+            jset_ = set(judges)
             run = ws.run_pytest(nodeids=judges, timeout=min(left, max(60.0, 10 * clean_t)), cov_data=data,
-                                cov_include=[ws.path(r) for r in measured])
+                                cov_include=[ws.path(r) for r in measured],
+                                tick=(lambda ids, m=meter: m.update(len(set(ids) & jset_))) if progress.detail else None)
             if run.timed_out and left <= max(60.0, 10 * clean_t):
+                info["tests_done_in_cut_run"] = meter.done
                 return False, aside_cov, first
+            meter.update(len(judges), force=meter.done < len(judges))
             got, _, _ = read_lines(ws, data, list(measured), shared=run.shared)
             runs.append({"outcomes": {t: ("timeout" if run.timed_out else run.tests.get(t, {}).get("outcome", "not run"))
                                       for t in judges},
                          "durations": {t: run.tests.get(t, {}).get("duration", 0.0) for t in judges},
                          "modules": mods_out(ws, run.modules) if i == 0 else {},
                          "lines": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in got.items()}})
+            info["runs_done"] = len(runs)
+            if cache and len(runs) < SCREEN_RUNS:
+                cache.put("screen-run", parts, runs)
         if cache:
             cache.put("screen", parts, runs)
     jset = set(judges)
@@ -165,7 +190,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     # time kept back for finishing after the last run is stopped (writing the report, removing the
     # copy), so the whole check ends inside the budget: 2% of it, at least 1 s and at most 30 s
     deadline = t_start + budget_s - min(30.0, max(1.0, 0.02 * budget_s))
-    pg = Progress(t_start, progress_stream, quiet)
+    pg = Progress(t_start, progress_stream, quiet, detail=warm)
     root = os.path.abspath(root)
     cfg = load_config(root)
     filt = Filter(user_calls=cfg.get("arid_calls", ()), disabled=cfg.get("disable_rules", ()))
@@ -250,6 +275,28 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     ws = Workspace(root)
     tm["copy_s"] = round(time.perf_counter() - t_mark, 2)
 
+    wst = {"map": {"test_files": None, "mapped": 0}, "screening": {"tests": None, "runs": SCREEN_RUNS, "runs_done": 0},
+           "test_files": None, "judges": None, "set_aside": []}
+
+    def warm_end(complete, map_wall=0.0, files_here=0, screen_run_s=None):
+        """dyetb warm: keep the status for cache-status; when the budget ended, say what was
+        finished, what remains, and an estimate of the time still needed."""
+        from . import warmstatus
+        wst["complete"] = complete
+        lines = []
+        if not complete:
+            wst["estimate_s"], wst["estimate_basis"] = warmstatus.estimate(wst, map_wall, files_here, screen_run_s)
+            lines = ["dyetb warm: the %.0f s budget ended before the warm-up finished." % budget_s] + warmstatus.describe_cut(wst)
+            lines.append("  Finished parts are kept in the cache at %s: running dyetb warm again continues from there."
+                         % (cache.dir if cache is not None else "(none)"))
+            lines.append("  No break was tried; this is not a check.")
+        report["warm"] = {k: wst.get(k) for k in ("complete", "map", "screening", "estimate_s", "estimate_basis")}
+        if cache is not None and cache.dir:
+            warmstatus.write_status(os.path.dirname(cache.dir), os.path.basename(cache.dir), root, wst)
+        return "\n".join(lines)
+
+    cache = None
+
     def finish(code, msg=None):
         tm["total_s"] = round(time.perf_counter() - t_start, 2)
         report["exit"] = code
@@ -289,11 +336,17 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             narrow, wide, dist = graph.select(list(changes))
             # only test files the repo's own pytest configuration collects (testpaths, python_files,
             # norecursedirs, collect_ignore): one collect-only run, cached
-            pg.note("collecting tests (the repo's own pytest configuration)")
+            if warm:
+                pg.phase("collecting", "the repo's own pytest configuration")
+            else:
+                pg.note("collecting tests (the repo's own pytest configuration)")
             got = cache.get("collect", {"what": "default"})
+            from_cache = got is not None
             if got is None:
                 col = ws.run_pytest(extra=("--collect-only",), fresh=True, timeout=max(1.0, deadline - time.perf_counter()))
                 if col.timed_out:
+                    if warm:
+                        return finish(3, warm_end(False))
                     return finish(3, _setup_unfinished(report, "collecting the tests", "pytest --collect-only"))
                 if col.crashed or col.internal_error or col.returncode == 4:
                     report["collection_failure"] = {"returncode": col.returncode, "internal_error": col.internal_error}
@@ -308,6 +361,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                     cache.put("collect", {"what": "default"}, got)
             collectable = {n.split("::", 1)[0] for n in got["collected"]}
             report["selection_collected_tests"] = len(got["collected"])
+            if warm:
+                pg.end("collecting", "%d tests%s" % (len(got["collected"]), " (from the cache)" if from_cache else ""))
             if collectable:
                 dropped = sorted(set(wide) - collectable)
                 narrow = [f for f in narrow if f in collectable]
@@ -344,10 +399,18 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                           import_only={}, measured_files={}, wall=0.0, startup=0.0, run=None)
             minfo = {"complete": True, "from_existing_coverage": True}
         else:
-            pg.phase("coverage map", "all tests" if narrow is None else "%d test files" % len(narrow))
+            pg.phase("coverage map", "all tests" if narrow is None else "%d test files" % len(wide if warm else narrow))
             # warm-up maps every test file that reaches the code, directly or through other modules
+            if warm:
+                wst["test_files"] = list(wide)
+                wst["map"]["test_files"] = len(wide)
             cmap, minfo = map_files(ws, wide if warm else narrow, list(changes), deadline, cache, pg)
         tm["coverage_map_s"] = round(time.perf_counter() - t_mark, 2)
+        if warm:
+            wst["map"]["mapped"] = minfo.get("files_mapped", 0)
+            wst["map"]["from_earlier_runs"] = minfo.get("from_cache", 0)
+            pg.end("coverage map", "%d of %d test files mapped%s" % (
+                minfo.get("files_mapped", 0), len(wide), "" if minfo["complete"] else " (the budget ended)"))
         report["map"] = {**minfo, "tests": len(cmap.clean),
                          "not_passing_clean": sorted(n for n, r in cmap.clean.items() if r["outcome"] != "passed"),
                          "outside_copy": cmap.outside_copy}
@@ -355,6 +418,9 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             report["test_durations"] = {n: t["duration"] for n, t in cmap.clean.items() if "duration" in t}
         if suite is not None and (minfo.get("crashed_batches") or minfo.get("collection_incomplete")):
             return finish(2, "dyetb suite: incomplete baseline collection")
+        if not minfo["complete"] and warm:
+            here = max(minfo.get("files_seen_done", 0), minfo.get("files_mapped", 0)) - minfo.get("from_cache", 0)
+            return finish(3, warm_end(False, minfo.get("wall_s", 0.0), here))
         if not minfo["complete"]:
             return finish(3, _setup_unfinished(report, "the coverage map", "%d of %d test files mapped"
                                                % (minfo["files_mapped"], minfo["test_files"])))
@@ -397,6 +463,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             stable_exclusions = {t: v["outcome"] for t, v in cmap.clean.items()
                                  if v["outcome"] in ("skipped", "xfailed")}
             report["stable_exclusions"] = stable_exclusions
+        if warm:
+            wst["judges"] = sorted(screen)
         ok, acov, first = screen_tests(ws, screen, set_aside, list(changes), cmap.lines, deadline, cache, pg,
                                        startup=cmap.startup, durations={t: r.get("duration", 0.0) for t, r in cmap.clean.items()},
                                        fixed=cmap.credit, stable_exclusions=stable_exclusions)
@@ -423,16 +491,39 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         report["screening"] = "lazy (experimental): only tests that judge a verdict" if lazy_screen else "up front"
         report["judges_before_screening"] = len(judges)
         tm["screening_s"] = round(time.perf_counter() - t_mark, 2)
+        if warm:
+            si = dict(getattr(cache, "screen_info", None) or {})
+            wst["screening"] = {**si, "runs": SCREEN_RUNS} if si else {"tests": 0, "to_screen": 0, "from_earlier_commits": 0,
+                                                                         "runs": SCREEN_RUNS, "runs_done": SCREEN_RUNS}
+            wst["set_aside"] = sorted(t for t in set_aside if t in set(screen))
+            pg.end("screening for flaky tests", "%d of %d runs done for %d tests%s" % (
+                wst["screening"].get("runs_done", 0), SCREEN_RUNS, wst["screening"].get("to_screen", 0),
+                "" if ok else " (the budget ended)"))
+        if not ok and warm:
+            si = wst["screening"]
+            done_here = si.get("runs_done", 0) - si.get("runs_from_cache", 0)
+            per_run = tm["screening_s"] / done_here if done_here else None
+            return finish(3, warm_end(False, 0.0, 0, per_run if per_run else
+                                      (sum(cmap.clean.get(t, {}).get("duration", 0.0) for t in screen) + cmap.startup)))
         if not ok:
             return finish(3, _setup_unfinished(report, "flaky-test screening", "%d tests to screen" % len(screen)))
         if warm:     # the cache is filled; nothing is broken, so nothing is judged
-            report["warm"] = {"test_files_mapped": minfo.get("files_mapped", minfo.get("test_files")),
-                              "tests_mapped": len(cmap.clean), "tests_screened": len(screen),
-                              "set_aside": len(set_aside), "cross_commit": cache.xc.stats() if cache.xc.on else None}
+            warm_end(True)
+            report["warm"].update({"test_files_mapped": minfo.get("files_mapped", minfo.get("test_files")),
+                                   "tests_mapped": len(cmap.clean), "tests_screened": len(screen),
+                                   "set_aside": len(set_aside), "cross_commit": cache.xc.stats() if cache.xc.on else None})
+            fc, sc = minfo.get("from_cache", 0), wst["screening"]
+            resumed = []
+            if fc and fc < len(wide):
+                resumed.append("%d of %d test files were already mapped" % (fc, len(wide)))
+            if sc.get("runs_from_cache") and sc.get("runs_from_cache") < SCREEN_RUNS:
+                resumed.append("%d of %d screening runs were already done" % (sc["runs_from_cache"], SCREEN_RUNS))
             return finish(0, "dyetb warm: mapped %d tests in %s test files and screened %d (%d set aside) in %.0fs.\n"
-                             "  Stored in the cache at %s. No break was tried; this is not a check."
+                             "%s"
+                             "  The warm-up is complete. Stored in the cache at %s. No break was tried; this is not a check."
                           % (len(cmap.clean), report["warm"]["test_files_mapped"], len(screen), len(set_aside),
-                             time.perf_counter() - t_start, cache.dir))
+                             time.perf_counter() - t_start,
+                             ("  Resumed from a partial cache: %s.\n" % "; ".join(resumed)) if resumed else "", cache.dir))
 
         # Fork server: later runs start from a process that has already imported
         # pytest and the third-party modules (never the project's own code).

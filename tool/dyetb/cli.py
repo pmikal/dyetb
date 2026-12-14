@@ -88,8 +88,8 @@ def main(argv=None):
     m.add_argument("--reason", default="")
     m.add_argument("--path", default=".")
 
-    from . import attribution, autointent, evidence, intent, matrix, observe, reconcile, refactor, replay, review, suite
-    for module in (observe, intent, review, reconcile, replay, attribution, matrix, suite, autointent, evidence, refactor):
+    from . import attribution, autointent, evidence, intent, matrix, observe, reconcile, refactor, replay, review, suite, warmstatus
+    for module in (observe, intent, review, reconcile, replay, attribution, matrix, suite, autointent, evidence, refactor, warmstatus):
         module.add_parser(sub)
 
     a = ap.parse_args(argv)

@@ -83,7 +83,7 @@ These development runs measure detection and repair of specific mutations. **Pro
 
 ## Run it across a software factory
 
-Start with the [read-only GitHub Actions workflow](examples/shadow.yml). It observes every PR and update without posting comments, editing tests or blocking merges. [Set up the baseline](OBSERVATION.md) with your normal CI dependencies and disposable runners.
+Start with the [read-only GitHub Actions workflow](examples/shadow.yml). It observes every PR and update without posting comments, editing tests or blocking merges. [Set up the baseline](OBSERVATION.md) with your normal CI dependencies and disposable runners. Warm the cache once by hand before relying on PR runs ([first install](tool/README.md#first-install)).
 
 - **Learn from reviewers.** Record which findings people acted on or dismissed and use those decisions to rank future findings.
 - **Compare runs.** [Replay the same changes](REPLAY.md) and compare verdicts, including changes that timed out.
