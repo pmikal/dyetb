@@ -24,7 +24,7 @@ from .filter_rules import Filter
 from .imports import ImportGraph
 from .mapping import Cache, Meter, Progress, map_files, mods_in, mods_out, read_external, state_key
 from .mutants import FileModel
-from .workspace import Workspace, keep_note, note_crash
+from .workspace import Workspace, default_jobs, keep_note, note_crash
 from .xcache import XCache
 
 # Exit codes (tool/README.md): 0 every break tried was noticed, 1 findings, 2 could not run,
@@ -275,7 +275,6 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     t_mark = time.perf_counter()
     ws = Workspace(root, jobs=jobs or 0)
     tm["copy_s"] = round(time.perf_counter() - t_mark, 2)
-    from .workspace import default_jobs
     report["jobs"] = ws.jobs or default_jobs()
 
     wst = {"map": {"test_files": None, "mapped": 0}, "screening": {"tests": None, "runs": SCREEN_RUNS, "runs_done": 0},
@@ -360,7 +359,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                     why = ", exit 3: internal error" if col.internal_error else ""
                     return finish(2, "dyetb could not run: pytest crashed while collecting the tests (pytest --collect-only%s).\n"
                                   % why + col.stderr_tail[-2000:])
-                got = {"collected": col.collected, "failed": col.collect_failed}
+                got = {"collected": col.collected, "failed": col.collect_failed, "wall": round(col.wall, 2)}
                 if col.collected:
                     cache.put("collect", {"what": "default"}, got)
             collectable = {n.split("::", 1)[0] for n in got["collected"]}
@@ -399,6 +398,18 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                     report["warm"] = {"complete": True, "shard_empty": True}
                     return finish(0, "dyetb warm: shard %d of %d has no test files (%d test files reach the code, "
                                      "split %d ways). Nothing to map; this is not a check." % (shard[0], shard[1], sum(map(len, parts)), shard[1]))
+        if warm and wide:
+            # an estimate of a cold warm-up, before any test has run (warmest.py), then a measured one
+            from . import warmest
+            from .mapping import _batches
+            counts = warmest.file_counts(got["collected"], wide)
+            n_cold = len(_batches(list(wide), 8))
+            lanes = min(ws.jobs or default_jobs(), n_cold)
+            est_lines, report["warm_estimate"] = warmest.cold(counts, got.get("wall"), lanes, n_cold,
+                                                              warmest.known_times(cache.xc, wide))
+            for ln in est_lines:
+                pg.note(ln)
+            pg.estimator = warmest.Measured(pg, counts, got.get("wall"), n_cold, lanes)
         ext = read_external(coverage_data, ws, list(changes)) if coverage_data else None
         report["selection"] = {"narrow_test_files": None if narrow is None else len(narrow),
                                "wide_test_files": None if wide is None else len(wide),

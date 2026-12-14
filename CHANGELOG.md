@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `dyetb warm` prints a labelled estimate of a cold warm-up right after collection (a range from counts, or from times measured on earlier warm-ups) and the files expected to be slowest, then a measured estimate once the first batches are mapped (fixture `tool/tests/check_estimate_case.sh`).
 - Sharded warm-up: `dyetb warm --shard K/N` maps one of N parts of the test files, split by the collected tests and `--shard-seed` and balanced by test count; `dyetb warm --merge DIR...` combines the shard caches, and a last `dyetb warm` maps what no shard finished. A matrix-job example is in the README (fixtures `tool/tests/shard_case` and `check_shard_equal.sh`).
 - Cross-commit cache: the lines a source file runs outside any test are kept as the union over every pytest run of the map, as the map built in memory has them, no longer only the last batch's.
 - Parallel mapping: the coverage map runs its batches in worker processes at once, by default one per CPU (`--jobs N`, `DYETB_JOBS`, Action input `jobs`), each in its own copy of the repo. A batch holds at most 20 test files. The map is the same as with one worker; the report's `map.digest` compares maps (fixture `tool/tests/parallel_case`).
