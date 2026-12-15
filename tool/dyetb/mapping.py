@@ -400,7 +400,7 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
     measured = sorted(measured)
     clean, lines, imp, meas, modules, startup, coll = {}, {}, {}, {}, {}, [], {}
     info = {"test_files": len(test_files), "files_mapped": 0, "batches": 0, "from_cache": 0, "complete": True,
-            "wall_s": 0.0, "timed_out_batch": None, "cross_commit": True}
+            "wall_s": 0.0, "timed_out_batch": None, "cross_commit": True, "no_entry": {}}
     t0 = time.perf_counter()
     want = set(measured)
     missing = []
@@ -474,12 +474,21 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
         st = max(0.0, run.wall - dur)
         crashed = run.crashed and not run.tests
         mo = mods_out(w, run.modules)
+        if crashed:
+            with dlock:
+                for f in batch:
+                    info["no_entry"][f] = "the pytest run of its batch crashed before any test ran"
         if not crashed:
             for r, ls in braw.items():
                 xc.put_imp(r, ls)
             for f in batch:
                 tf = {n: v for n, v in run.tests.items() if n.split("::", 1)[0] == f}
                 if not tf:      # nothing ran (e.g. a collection error): never kept for later commits
+                    failed = [k for k in run.collect_failed if f == k or f.startswith(k.rstrip("/") + "/") or k == "."]
+                    with dlock:
+                        info["no_entry"][f] = ("it failed to collect: %s" % run.collect_failed[failed[0]] if failed else
+                                               "no test of it ran (its tests may be deselected, or their ids differ "
+                                               "between collection and the run)")
                     continue
                 fl = {}
                 for r, per in bl.items():

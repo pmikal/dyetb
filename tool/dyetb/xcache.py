@@ -1,14 +1,16 @@
 """Cross-commit cache: map and screening results keyed on file content, not on
 the commit, so a new commit redoes only what its changes touch.
 
-Map, one entry per test file. Key: dyetb version, Python, installed packages, the test file's
+Map, one entry per test file. Key: the cache format, Python, installed packages, the test file's
 content, the content of every conftest.py pytest loads for it, and the repo's pytest
 configuration files. The entry records, for the tests in that file, their clean results and
-which lines of every project source file they ran, and the content of each source file they
-ran, or that its import ran. It is used again only if each of those source files is unchanged and
-no source file was added to, or removed from, any folder holding one of them (a new module in a
-package the tests use may be imported or discovered there). So a test file whose tests ran a
-changed file, or whose package gained a file, is mapped again; one whose tests never ran it is not.
+which lines of every project source file they ran, and the content of the files it depends on:
+each source file its tests ran, each module the test file imports at module level, and the
+package __init__.py files on the way to all of those. It is used again only if each of those is
+unchanged. Nothing else counts: a file added to a shared folder, or changed but not run or imported
+by this test file, leaves the entry valid. A new module is noticed through the __init__.py or the
+module that imports it, which changes too. (Format 5 also kept the file list of every folder holding
+one of those files; on a large repo that made most entries invalid within days of ordinary merges.)
 
 Screening, one entry per test. Same key (the test's own file, its conftest files, the
 configuration). Only "passed in every screening run" is kept; a test that was set aside is
@@ -17,9 +19,9 @@ always screened again.
 Lines that run when a module is imported are kept per source file content.
 
 Risks (also in the README):
- 1. A test can change because of a source file it never ran or imported, in a folder it never
-    used: a module loaded by name from elsewhere (an entry point, a plugin path in configuration),
-    or a call made through dynamic dispatch. Its old map entry is then used although its coverage
+ 1. A test can change because of a source file it never ran or imported: a module loaded by name
+    (an entry point, a plugin path in configuration, a folder scanned with pkgutil or importlib with
+    no __init__.py change), or a call made through dynamic dispatch. Its old map entry is then used although its coverage
     or result changed.
  2. A test can turn flaky because of a source change while its own file is unchanged; its old
     screening result would say it is reliable.
@@ -161,7 +163,7 @@ class XCache:
         self.dir = os.path.join(cache_root, "xc", env_key()) if (cache_root and enabled) else None
         self._sha = {}
         self._imp_lock = threading.Lock()
-        self._dirs = None
+        self.graph = None       # the run's ImportGraph (check.py sets it): an entry depends on its test file's imports
         self.map_hits = self.map_misses = self.screen_hits = self.screen_misses = 0
         self.sources = sorted(self._sources()) if self.dir else []
 
@@ -222,34 +224,50 @@ class XCache:
         os.replace(tmp, p)
 
     # ---- map entries ----------------------------------------------------------------------
-    def _listing(self, d):
-        """Hash of the project source files and source subfolders directly in folder `d`."""
-        if self._dirs is None:
-            kids = {}
-            for rel in self.sources:
-                parts = rel.split("/")
-                for i in range(len(parts)):
-                    kids.setdefault("/".join(parts[:i]), set()).add(parts[i] + ("/" if i < len(parts) - 1 else ""))
-            self._dirs = {k: hashlib.sha256("|".join(sorted(v)).encode()).hexdigest()[:20] for k, v in kids.items()}
-        return self._dirs.get(d, "-")
+    def import_deps(self, test_file, ran=()):
+        """Files a test file's map depends on besides those its tests ran (`ran`): the modules its
+        module-level imports name, and the package __init__.py files on the way to each of those and
+        of every file it ran (importing a.b.c runs a/__init__.py and a/b/__init__.py). Not the whole
+        import closure: in a large repo a package __init__.py often imports hundreds of modules, and
+        depending on all of them made almost every entry invalid on every commit."""
+        direct = set(self.graph._imports_of(test_file, top_only=True)) if self.graph is not None else set()
+        out = set(direct)
+        for f in set(ran) | direct:
+            d = os.path.dirname(f)
+            while d:
+                out.add(d + "/__init__.py")
+                d = os.path.dirname(d)
+        out.discard(test_file)
+        return out
 
     def get_map(self, test_file):
+        """A test file's map entry, while it is valid: its own key (the test file, the conftest.py
+        files over it, the config files) and the content of every file it depends on are unchanged:
+        the files its tests ran, the modules it imports, and the package __init__.py files on the way
+        (import_deps). A file added or changed elsewhere, even in the same folder, leaves the entry
+        valid, unless one of those files changes too (an __init__.py that imports a new module does).
+        Lines a file's import ran at collection are kept only while that file is unchanged; a
+        changed one's are dropped from the entry, not the entry itself."""
         if not self.on:
             return None
         e = self._get("map", self.file_key(test_file))
-        if (e is None or any(self.sha(r) != h for r, h in e.get("deps", {}).items())
-                or any(self._listing(d) != h for d, h in e.get("dirs", {}).items())):
+        if e is None or any(self.sha(r) != h for r, h in e.get("deps", {}).items()):
             self.map_misses += 1
             return None
+        cs = e.get("collect_sha", {})
+        if any(self.sha(r) != cs.get(r) for r in e.get("collect", {})):
+            e["collect"] = {r: v for r, v in e["collect"].items() if self.sha(r) == cs.get(r)}
         self.map_hits += 1
         return e
 
     def put_map(self, test_file, entry):
         if self.on:
             entry = dict(entry)
-            used = set(entry.get("lines", {})) | set(entry.get("collect", {}))
-            entry["deps"] = {r: self.sha(r) for r in used}
-            entry["dirs"] = {d: self._listing(d) for d in {os.path.dirname(r).replace(os.sep, "/") for r in used}}
+            ran = set(entry.get("lines", {}))
+            used = ran | self.import_deps(test_file, ran)
+            used.discard(test_file)
+            entry["deps"] = {r: self.sha(r) for r in sorted(used)}
+            entry["collect_sha"] = {r: self.sha(r) for r in sorted(entry.get("collect", {}))}
             self._put("map", self.file_key(test_file), entry)
 
     def get_imp(self, rel):

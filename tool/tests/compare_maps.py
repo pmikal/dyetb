@@ -22,6 +22,8 @@ def load(root):
             with open(p) as fh:
                 v = json.load(fh)
             kind = os.path.relpath(p, root).split(os.sep)[2]
+            if kind == "colx":      # the collection index: bookkeeping, holds the last full collection's time
+                continue
             if kind == "map" and EFFECTIVE:
                 v = {"clean": {n: t.get("outcome") for n, t in v["clean"].items()}, "lines": v["lines"]}
             elif kind == "map":

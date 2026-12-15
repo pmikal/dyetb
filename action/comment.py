@@ -117,6 +117,8 @@ def render():
             label = esc(x.get("description", ""))
             if x.get("status") == "unstable":
                 label += " (unstable: tests disagreed between runs)"
+            if x.get("checked_against"):
+                label += " **Not certain:** %s." % esc(x["checked_against"])
             link = fb.get(x["id"])
             fid = "[`%s`](%s)" % (x["id"], link) if link else "`%s`" % x["id"]
             L.append("| %s | %s in `%s` | %s |" % (fid, where(x["file"], x["line"]), esc(x.get("func") or "-"), label))

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Cache survival: a map entry depends only on the files its tests ran, the modules its test file imports, and the package `__init__.py` files on the way. It no longer depends on folder file lists, so a file added to a shared folder keeps every entry (cache format 6). On a public repo over 20 consecutive commits, the share of entries still valid went from 69% to 74%, and from 79% to 89% before the last commit, which changed a package `__init__.py` that registers its modules (fixture `tool/tests/check_survival_case.sh`).
+- Test selection: the import graph and the collection are cached per file. A new commit parses and collects only the new and changed files (fixture `tool/tests/check_collect_cache_case.sh`).
+- `dyetb warm` and `dyetb cache-status` give one count of mapped test files. A warm-up whose map has test files without an entry no longer says it is complete, and names them with the reason (fixture `tool/tests/check_warm_truth_case.sh`).
+- A finding checked against part of the map says "Not certain" with the percent of the map, in the text, the JSON (`map_percent`) and the Action's comment (fixture `tool/tests/check_uncertain_case.sh`).
 - Docs: what belongs in the cache key and what discards a cache or an entry, and how to keep several Python versions apart (each interpreter with its own coverage install). Later work is listed in `docs/ROADMAP.md`.
 - Cache compatibility: a new dyetb version or commit reuses an existing cache unless the cache format changed. The cache keys (and the Action's cache key) no longer hold dyetb's version, and existing caches keep their keys. Each run says at start-up whether the cache was reused, empty or discarded, and why, naming the format, Python or packages that changed; `cache-info.json` records them (fixture `tool/tests/check_cache_compat_case.sh`).
 - Every `dyetb check` result states the cache state: complete, partial with percent, cold, off or not needed (`Cache: ...` line, `cache_state` in the JSON, the Action's comment and shadow records). With a cold or partial cache and nothing judged, the first line says so (fixture `tool/tests/check_cache_state_case.sh`).

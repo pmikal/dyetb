@@ -35,6 +35,22 @@ NOTHING_JUDGED = 4
 JUDGED = ("caught", "survived", "unstable")      # a break some test actually judged
 
 
+def _warm_not_full(wst, n_files):
+    """The warm-up ran to its end but some test files have no map entry: say how many, which and why,
+    with the same percent cache-status gives (not "complete")."""
+    m, ne = wst["map"]["mapped"], wst.get("no_entry") or {}
+    left = sorted(ne)
+    return ("The warm-up finished, but the coverage map is not complete: %d of %d test files (%d%%) have a map entry. "
+            "%d ran in the map without one, so checks map them again each time: %s%s." % (
+                m, n_files, _map_pct(m, n_files), len(left),
+                "; ".join("%s (%s)" % (f, ne[f]) for f in left[:5]), " and %d more" % (len(left) - 5) if len(left) > 5 else ""))
+
+
+def _map_pct(done, total):
+    """Percent of the test files a finding was checked against, never shown as 100 while some are missing."""
+    return 100 if done >= total else min(99, int(100 * done / max(1, total)))
+
+
 def _cache_state(minfo, cache):
     """How much of the map this check needed was in the cache when it started: complete, partial
     (with percent) or cold; off with --no-cache. Counted in test files (cross-commit cache), else in
@@ -346,13 +362,13 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     wst = {"map": {"test_files": None, "mapped": 0}, "screening": {"tests": None, "runs": SCREEN_RUNS, "runs_done": 0},
            "test_files": None, "judges": None, "set_aside": []}
 
-    def warm_end(complete, map_wall=0.0, files_here=0, screen_run_s=None):
+    def warm_end(complete, map_wall=0.0, files_here=0, screen_run_s=None, ran_out=True):
         """dyetb warm: keep the status for cache-status; when the budget ended, say what was
         finished, what remains, and an estimate of the time still needed."""
         from . import warmstatus
         wst["complete"] = complete
         lines = []
-        if not complete:
+        if not complete and ran_out:
             wst["estimate_s"], wst["estimate_basis"] = warmstatus.estimate(wst, map_wall, files_here, screen_run_s)
             lines = ["dyetb warm: the %.0f s budget ended before the warm-up finished%s." % (
                 budget_s, " (work stopped %.0f s before its end, --stop-before, so the cache can be saved)" % stop_before_s
@@ -435,7 +451,14 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         cache.from_xc = set()
         import_dirs = sorted({("" if os.path.relpath(p, ws.root) == "." else os.path.relpath(p, ws.root).replace(os.sep, "/"))
                               for p in ws.import_roots})
-        graph = ImportGraph(ws.root, import_dirs)
+        tm["state_key_s"] = round(time.perf_counter() - t_mark, 2)
+        t_g = time.perf_counter()
+        from .imports import SpecStore
+        graph = ImportGraph(ws.root, import_dirs,
+                            store=SpecStore(os.path.join(os.path.dirname(cache.dir), "imports.json")) if cache.dir else None)
+        cache.xc.graph = graph
+        tm["import_graph_s"] = round(time.perf_counter() - t_g, 2)
+        report["import_graph"] = {"files": len(graph.files), "parsed": graph.parsed, "from_cache": graph.reused}
         if full:
             narrow = wide = None
             dist = {}
@@ -447,8 +470,24 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 pg.phase("collecting", "the repo's own pytest configuration")
             else:
                 pg.note("collecting tests (the repo's own pytest configuration)")
+            t_c = time.perf_counter()
             got = cache.get("collect", {"what": "default"})
             from_cache = got is not None
+            report["collection"] = {"mode": "this commit's cache"} if from_cache else None
+            if got is None and cache.xc.on:
+                # per test file: only the new and changed test files are collected (collectcache.py)
+                from . import collectcache
+                got, report["collection"], col_run = collectcache.incremental(
+                    ws, cache.xc, graph, max(1.0, deadline - time.perf_counter()))
+                if got is not None:
+                    cache.put("collect", {"what": "default"}, got)
+                    pg.note("collection: %d of %d test files from the cache, %d collected now (new or changed)"
+                            % (report["collection"]["from_cache"], report["collection"]["test_files"],
+                               report["collection"]["collected_now"]))
+                elif col_run is not None and col_run.timed_out:
+                    if warm:
+                        return finish(3, warm_end(False))
+                    return finish(3, _setup_unfinished(report, "collecting the tests", "pytest --collect-only"))
             if got is None:
                 col = ws.run_pytest(extra=("--collect-only",), fresh=True, timeout=max(1.0, deadline - time.perf_counter()))
                 if col.timed_out:
@@ -466,6 +505,11 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 got = {"collected": col.collected, "failed": col.collect_failed, "wall": round(col.wall, 2)}
                 if col.collected:
                     cache.put("collect", {"what": "default"}, got)
+                    if cache.xc.on:
+                        from . import collectcache
+                        collectcache.store(cache.xc, graph, got)
+                report["collection"] = dict(report.get("collection") or {}, mode="full")
+            tm["collect_s"] = round(time.perf_counter() - t_c, 2)
             collectable = {n.split("::", 1)[0] for n in got["collected"]}
             report["selection_collected_tests"] = len(got["collected"])
             if warm:
@@ -574,7 +618,13 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             cmap, minfo = map_files(ws, wide if warm else narrow, list(changes), deadline, cache, pg)
         tm["coverage_map_s"] = round(time.perf_counter() - t_mark, 2)
         if warm:
-            wst["map"]["mapped"] = minfo.get("files_mapped", 0)
+            # mapped: the test files with a stored, valid entry (the count cache-status gives)
+            if cache.xc.on:
+                from .warmstatus import stored_maps
+                wst["map"]["mapped"] = len(stored_maps(cache.xc, wide))
+            else:
+                wst["map"]["mapped"] = minfo.get("files_mapped", 0)
+            wst["no_entry"] = dict(minfo.get("no_entry") or {})
             wst["map"]["from_earlier_runs"] = minfo.get("from_cache", 0)
             pg.end("coverage map", "%d of %d test files mapped%s" % (
                 minfo.get("files_mapped", 0), len(wide), "" if minfo["complete"] else " (the budget ended)"))
@@ -678,8 +728,10 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         if not ok:
             return finish(3, _setup_unfinished(report, "flaky-test screening", "%d tests to screen" % len(screen)))
         if warm:     # the cache is filled; nothing is broken, so nothing is judged
-            end_lines = warm_end(True)
-            report["warm"].update({"test_files_mapped": minfo.get("files_mapped", minfo.get("test_files")),
+            n_files = wst["map"]["test_files"] or 0
+            full = wst["map"]["mapped"] >= n_files
+            end_lines = warm_end(full, ran_out=False)
+            report["warm"].update({"test_files_mapped": wst["map"]["mapped"], "no_entry": wst.get("no_entry") or {},
                                    "tests_mapped": len(cmap.clean), "tests_screened": len(screen),
                                    "set_aside": len(set_aside), "cross_commit": cache.xc.stats() if cache.xc.on else None})
             fc, sc = minfo.get("from_cache", 0), wst["screening"]
@@ -690,11 +742,12 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 resumed.append("%d of %d screening runs were already done" % (sc["runs_from_cache"], SCREEN_RUNS))
             return finish(0, "dyetb warm: mapped %d tests in %s test files and screened %d (%d set aside) in %.0fs.\n"
                              "%s"
-                             "  The warm-up is complete%s. Stored in the cache at %s. No break was tried; this is not a check."
+                             "  %s Stored in the cache at %s. No break was tried; this is not a check."
                           % (len(cmap.clean), report["warm"]["test_files_mapped"], len(screen), len(set_aside),
                              time.perf_counter() - t_start,
                              ("  Resumed from a partial cache: %s.\n" % "; ".join(resumed)) if resumed else "",
-                             "" if shard is None else " for shard %d of %d" % shard, cache.dir)
+                             ("The warm-up is complete%s." % ("" if shard is None else " for shard %d of %d" % shard)) if full else
+                             _warm_not_full(wst, n_files), cache.dir)
                           + ("" if shard is None else "\n  Merge the shard caches with dyetb warm --merge, then run dyetb warm once "
                              "without --shard: it maps only what no shard mapped.")
                           + ("\n" + end_lines if end_lines else ""))
@@ -1088,11 +1141,13 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
                                    for f in files_report.values())
     if not w["complete"]:
         _unreached_budget(files_report)
-        label = "checked against the tests in %d of %d test files that import this code" % (mapped_files, len(wide))
-        w["label"] = label
+        pct = _map_pct(mapped_files, len(wide))
+        label = "checked against the tests in %d of %d test files that import this code (%d%% of the map); the others " \
+                "were not run before the budget ended" % (mapped_files, len(wide), pct)
+        w["label"], w["map_percent"] = label, pct
         for x in breaks:
             if x["status"] in ("survived", "unstable"):
-                x["checked_against"] = label
+                x["checked_against"], x["map_percent"] = label, pct
     pg.note("widening: survivors %d -> %d, lines no test runs %d -> %d%s"
             % (w["survivors_before"], w["survivors_after"], w["lines_no_test_before"], w["lines_no_test_after"],
                "" if w["complete"] else " (budget ended: " + w.get("label", "") + ")"))
@@ -1603,11 +1658,13 @@ def _widen_ordered(report, ws, models, changes, cmap, narrow, wide, dist, breaks
                                    for f in files_report.values())
     if not w["complete"]:
         _unreached_budget(files_report)
-        label = "checked against the tests in %d of %d test files that import this code" % (len(narrow) + mapped, len(wide))
-        w["label"] = label
+        pct = _map_pct(len(narrow) + mapped, len(wide))
+        label = "checked against the tests in %d of %d test files that import this code (%d%% of the map); the others " \
+                "were not run before the budget ended" % (len(narrow) + mapped, len(wide), pct)
+        w["label"], w["map_percent"] = label, pct
         for x in breaks:
             if x["status"] in ("survived", "unstable"):
-                x["checked_against"] = label
+                x["checked_against"], x["map_percent"] = label, pct
     pg.note("widening: survivors %d -> %d, lines no test runs %d -> %d; %d of %d wider test files mapped (%s)"
             % (w["survivors_before"], w["survivors_after"], w["lines_no_test_before"], w["lines_no_test_after"],
                mapped, len(extra), stop_why))

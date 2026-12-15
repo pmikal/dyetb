@@ -8,7 +8,8 @@ sh /h/parallel_case/make_repo.sh /tmp/ccr >/dev/null && cd /tmp/ccr
 # tool B: another version and another commit (a changed file); tool C: another cache format
 cp -r /opt/dyetb-tool /tmp/toolB && cp -r /opt/dyetb-tool /tmp/toolC
 sed -i 's/^__version__ = .*/__version__ = "0.2.0"/' /tmp/toolB/dyetb/__init__.py && echo "# another commit" >> /tmp/toolB/dyetb/check.py
-sed -i 's/^CACHE_FORMAT = .*/CACHE_FORMAT = 6/' /tmp/toolC/dyetb/__init__.py
+F=$(PYTHONPATH=/opt/dyetb-tool python -c "from dyetb import CACHE_FORMAT; print(CACHE_FORMAT)")
+sed -i "s/^CACHE_FORMAT = .*/CACHE_FORMAT = $((F + 1))/" /tmp/toolC/dyetb/__init__.py
 fake() {   # NAME VERSION DIR: an installed distribution, as importlib.metadata sees one
   mkdir -p "$3/$1-$2.dist-info"; printf "Metadata-Version: 2.1\nName: %s\nVersion: %s\n" "$1" "$2" > "$3/$1-$2.dist-info/METADATA"
 }

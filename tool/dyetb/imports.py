@@ -13,7 +13,10 @@ entry points, `pytest_plugins`), and code reached without importing its module. 
 "no test noticed" verdict is never given from the narrow set alone.
 """
 import ast
+import hashlib
+import json
 import os
+import threading
 
 from .gitdiff import is_test_path
 from .workspace import IGNORE_DIRS
@@ -54,11 +57,66 @@ def _module_level(tree):
         todo.extend(ast.iter_child_nodes(n))
 
 
+def _specs(source):
+    """The import statements of a module, before resolving them: [top_level, module or None,
+    level, names]. top_level: run when the module is imported (outside function bodies)."""
+    tree = ast.parse(source)
+    top = {id(n) for n in _module_level(tree)}
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out.append([id(node) in top, None, 0, [a.name for a in node.names]])
+        elif isinstance(node, ast.ImportFrom):
+            out.append([id(node) in top, node.module, node.level, [a.name for a in node.names]])
+    return out
+
+
+class SpecStore:
+    """Parsed import statements by file content, kept between runs (the import graph's cache):
+    parsing every file of a large repo is most of the graph's time, and few files change."""
+
+    def __init__(self, path):
+        self.path, self.data, self.new, self.lock = path, {}, 0, threading.Lock()
+        if path:
+            try:
+                with open(path) as fh:
+                    self.data = json.load(fh)
+            except (OSError, ValueError):
+                self.data = {}
+
+    def get(self, sha):
+        return self.data.get(sha)
+
+    def put(self, sha, specs):
+        with self.lock:
+            self.data[sha] = specs
+            self.new += 1
+
+    def save(self, keep=None):
+        """Write the store; keep: the content hashes still in use (others are dropped)."""
+        if not self.path or not self.new:
+            return
+        data = self.data if keep is None else {k: v for k, v in self.data.items() if k in keep}
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = "%s.%d.%d.tmp" % (self.path, os.getpid(), threading.get_ident())
+            with open(tmp, "w") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+
 class ImportGraph:
-    def __init__(self, root, import_dirs=("",)):
-        """root: the copy. import_dirs: folders (relative) that are on sys.path ("" = root)."""
+    def __init__(self, root, import_dirs=("",), store=None):
+        """root: the copy. import_dirs: folders (relative) that are on sys.path ("" = root).
+        store: a SpecStore, so files parsed on an earlier run are not parsed again."""
         self.root = root
+        self.store = store
         self.files = list(_py_files(root))
+        self.sha = {}
+        self.parsed = self.reused = 0
+        self._specs = {rel: self._read(rel) for rel in self.files}
         self.mod_to_file = {}
         self.file_to_mods = {}
         dirs = sorted(set(import_dirs), key=len, reverse=True)
@@ -72,6 +130,43 @@ class ImportGraph:
         for a, bs in self.edges.items():
             for b in bs:
                 self.rev.setdefault(b, set()).add(a)
+        self._top = {}
+        if store is not None:
+            store.save(keep=set(self.sha.values()))
+
+    def _read(self, rel):
+        try:
+            with open(os.path.join(self.root, rel), "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            return []
+        h = hashlib.sha256(raw).hexdigest()[:20]
+        self.sha[rel] = h
+        got = self.store.get(h) if self.store is not None else None
+        if got is not None:
+            self.reused += 1
+            return got
+        try:
+            got = _specs(raw.decode("utf-8"))
+        except (SyntaxError, UnicodeDecodeError, ValueError):
+            got = []
+        self.parsed += 1
+        if self.store is not None:
+            self.store.put(h, got)
+        return got
+
+    def top_closure(self, rel):
+        """Project files that importing `rel` runs: its module-level imports, theirs, and so on,
+        with the parent packages' __init__.py on the way (rel itself not included)."""
+        if rel not in self._top:
+            seen, todo = set(), [rel]
+            while todo:
+                for b in self._imports_of(todo.pop(), top_only=True):
+                    if b not in seen and b != rel:
+                        seen.add(b)
+                        todo.append(b)
+            self._top[rel] = seen
+        return self._top[rel]
 
     def _resolve(self, name):
         """Files run when `name` is imported: the module and every parent package __init__."""
@@ -83,30 +178,30 @@ class ImportGraph:
         return out
 
     def _imports_of(self, rel, top_only=False):
-        try:
-            with open(os.path.join(self.root, rel), encoding="utf-8") as fh:
-                tree = ast.parse(fh.read())
-        except (SyntaxError, UnicodeDecodeError, ValueError, OSError):
-            return set()
+        specs = self._specs.get(rel)
+        if specs is None:
+            specs = self._specs[rel] = self._read(rel)
         own = self.file_to_mods.get(rel) or [""]
         pkg = own[0] if rel.endswith("__init__.py") else own[0].rpartition(".")[0]
         out = set()
-        for node in (_module_level(tree) if top_only else ast.walk(tree)):
-            if isinstance(node, ast.Import):
-                for a in node.names:
-                    out |= self._resolve(a.name)
-            elif isinstance(node, ast.ImportFrom):
-                if node.level:
-                    base = pkg.split(".") if pkg else []
-                    base = base[:len(base) - (node.level - 1)] if node.level > 1 else base
-                    mod = ".".join(base + ([node.module] if node.module else []))
-                else:
-                    mod = node.module or ""
-                if mod:
-                    out |= self._resolve(mod)
-                for a in node.names:   # `from pkg import mod` imports the submodule
-                    if a.name != "*" and (mod + "." + a.name if mod else a.name) in self.mod_to_file:
-                        out.add(self.mod_to_file[mod + "." + a.name if mod else a.name])
+        for top, module, level, names in specs:
+            if top_only and not top:
+                continue
+            if module is None and not level:          # import a, import a.b
+                for a in names:
+                    out |= self._resolve(a)
+                continue
+            if level:
+                base = pkg.split(".") if pkg else []
+                base = base[:len(base) - (level - 1)] if level > 1 else base
+                mod = ".".join(base + ([module] if module else []))
+            else:
+                mod = module or ""
+            if mod:
+                out |= self._resolve(mod)
+            for a in names:   # `from pkg import mod` imports the submodule
+                if a != "*" and (mod + "." + a if mod else a) in self.mod_to_file:
+                    out.add(self.mod_to_file[mod + "." + a if mod else a])
         out.discard(rel)
         return out
 

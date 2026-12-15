@@ -19,6 +19,12 @@ from .xcache import XCache
 STATUS_DIR = "warm"
 
 
+def stored_maps(xc, files):
+    """The test files with a valid map entry in the cache: the one count of "mapped" that dyetb warm
+    and dyetb cache-status both report."""
+    return [f for f in files if xc.get_map(f) is not None]
+
+
 def status_path(cache_base, key):
     return os.path.join(cache_base, STATUS_DIR, key + ".json")
 
@@ -156,7 +162,7 @@ def run_cache_status(root, cache_dir=None, json_path=None, out=None):
         return 3
     xc = XCache(base, root)
     files = st.get("test_files") or []
-    mapped = sum(1 for f in files if xc.get_map(f) is not None)
+    mapped = len(stored_maps(xc, files))
     judges = st.get("judges")
     aside = set(st.get("set_aside") or [])
     if judges is None:
@@ -185,6 +191,13 @@ def run_cache_status(root, cache_dir=None, json_path=None, out=None):
         if screened < n_j and sc.get("runs_done"):
             extra = "; %d of %d screening runs done for the rest" % (sc["runs_done"], sc["runs"])
         print("  Flaky screening:  %d of %d tests (%d%%)%s" % (screened, n_j, _pct(screened, n_j), extra), file=out)
+    no_entry = st.get("no_entry") or {}
+    left = [f for f in files if f in no_entry and xc.get_map(f) is None]
+    if left:
+        res["no_entry"] = {f: no_entry[f] for f in left}
+        print("  Not mapped:       %d test files ran in the warm-up's map but have no entry: %s" % (
+            len(left), "; ".join("%s (%s)" % (f, no_entry[f]) for f in left[:5]) + (" and %d more" % (len(left) - 5)
+                                                                                    if len(left) > 5 else "")), file=out)
     print("  Age:              last written by dyetb warm %s (%s)"
           % (_ago(st["updated"]), time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(st["updated"]))), file=out)
     print("  Complete:         %s" % ("yes" if complete else "no: run `dyetb warm` again to continue from here"), file=out)

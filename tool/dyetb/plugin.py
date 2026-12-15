@@ -6,6 +6,9 @@ DYETB_COV_DATA  path: start coverage.py before conftests load, one context per t
 DYETB_COV_INCLUDE  os.pathsep-separated file paths to measure (only these files)
 DYETB_ORDER     "1": run the selected tests in the order of the DYETB_SELECT file
 DYETB_STREAM    path: append each test's node id as it finishes (survives a stopped run)
+DYETB_ONLY_FILES  path: file with one test file per line (from the repo root); collection skips every
+                other test file and every folder holding none of them. The repo's own configuration
+                (testpaths, python_files, norecursedirs, collect_ignore) still decides the rest.
 
 Per-test coverage contexts are the same mechanism as the isolation instrument
 (dyetb_isolation/plugin.py: coverage switch_context per node id), reimplemented without
@@ -169,6 +172,45 @@ def pytest_fixture_setup(fixturedef, request):
         yield
     finally:
         _unshared(cov)
+
+
+_ONLY = {}
+
+
+def _only():
+    """(files, folders) from DYETB_ONLY_FILES, read once; None when not set."""
+    path = os.environ.get("DYETB_ONLY_FILES")
+    if not path:
+        return None
+    if path not in _ONLY:
+        with open(path) as fh:
+            files = {ln.strip() for ln in fh if ln.strip()}
+        dirs = {""}
+        for f in files:
+            parts = f.split("/")
+            for i in range(1, len(parts)):
+                dirs.add("/".join(parts[:i]))
+        _ONLY[path] = (files, dirs)
+    return _ONLY[path]
+
+
+def pytest_ignore_collect(collection_path, config):
+    """With DYETB_ONLY_FILES: skip test files not listed and folders holding none (package
+    __init__.py and conftest.py files are left to pytest)."""
+    got = _only()
+    if got is None:
+        return None
+    files, dirs = got
+    root = os.environ.get("DYETB_REPO_ROOT") or str(config.rootpath)
+    rel = os.path.relpath(str(collection_path), root).replace(os.sep, "/")
+    if rel.startswith(".."):
+        return None
+    if os.path.isdir(str(collection_path)):
+        return None if (rel in dirs or rel == ".") else True
+    name = os.path.basename(rel)
+    if not name.endswith(".py") or name in ("__init__.py", "conftest.py"):
+        return None
+    return None if rel in files else True
 
 
 @pytest.hookimpl(hookwrapper=True)

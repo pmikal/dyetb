@@ -177,8 +177,11 @@ class Workspace:
         env["DYETB_REPO_ROOT"] = self.root       # test ids are named from here, whatever folder pytest starts in
         if self.worker:     # a parallel mapping worker's own copy (1..); the main copy's runs keep the environment as it was
             env["DYETB_WORKER"] = str(self.worker)
-        for k in ("DYETB_RESULTS", "DYETB_SELECT", "DYETB_COV_DATA", "DYETB_COV_INCLUDE", "DYETB_STREAM", "DYETB_ORDER", "DYETB_SHUFFLE_FILES"):
+        for k in ("DYETB_RESULTS", "DYETB_SELECT", "DYETB_COV_DATA", "DYETB_COV_INCLUDE", "DYETB_STREAM", "DYETB_ORDER", "DYETB_SHUFFLE_FILES",
+                  "DYETB_ONLY_FILES"):
             env.pop(k, None)
+        if getattr(self, "only_files", None):     # collection of these test files only (collectcache.py)
+            env["DYETB_ONLY_FILES"] = self.only_files
         env.update(extra or {})
         return env
 
