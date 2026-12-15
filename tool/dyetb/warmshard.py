@@ -91,6 +91,8 @@ def merge(sources, target, out=None):
                 os.replace(tmp, dst)
                 if parts[:1] == ["xc"] and len(parts) >= 3 and parts[2] in ("map", "screen", "imp"):
                     counts[parts[2]] += 1
+                elif parts[:1] == ["xc"] and len(parts) >= 3 and parts[2] in ("mapname", "colx"):
+                    pass        # bookkeeping: which entry a test file had last, the collection index
                 elif parts[:1] == [STATUS_DIR]:
                     counts["status"] += 1
                 else:

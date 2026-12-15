@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Invalidation reasons: when stored map entries are no longer valid, `dyetb warm` and `dyetb check` say how many of those looked up, the share still valid, and the ten files whose change invalidated the most entries, with counts (`cache_invalidated` in the JSON; fixture `tool/tests/check_invalidation_case.sh`).
 - Cache survival: a map entry depends only on the files its tests ran, the modules its test file imports, and the package `__init__.py` files on the way. It no longer depends on folder file lists, so a file added to a shared folder keeps every entry (cache format 6). On a public repo over 20 consecutive commits, the share of entries still valid went from 69% to 74%, and from 79% to 89% before the last commit, which changed a package `__init__.py` that registers its modules (fixture `tool/tests/check_survival_case.sh`).
 - Test selection: the import graph and the collection are cached per file. A new commit parses and collects only the new and changed files (fixture `tool/tests/check_collect_cache_case.sh`).
 - `dyetb warm` and `dyetb cache-status` give one count of mapped test files. A warm-up whose map has test files without an entry no longer says it is complete, and names them with the reason (fixture `tool/tests/check_warm_truth_case.sh`).

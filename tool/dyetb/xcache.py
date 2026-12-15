@@ -165,6 +165,8 @@ class XCache:
         self._imp_lock = threading.Lock()
         self.graph = None       # the run's ImportGraph (check.py sets it): an entry depends on its test file's imports
         self.map_hits = self.map_misses = self.screen_hits = self.screen_misses = 0
+        self.invalid = {}       # test file -> the files whose change made its stored entry invalid (invalidation)
+        self.valid = set()      # test files whose stored entry was valid when looked up
         self.sources = sorted(self._sources()) if self.dir else []
 
     @property
@@ -189,8 +191,10 @@ class XCache:
                 self._sha[rel] = None
         return self._sha[rel]
 
-    def file_key(self, test_file):
-        parts = [test_file, self.sha(test_file) or "-"]
+    def key_parts(self, test_file):
+        """The files a test file's entry is stored under, with their content: the test file, the
+        conftest.py files over it, the config files."""
+        parts = [(test_file, self.sha(test_file))]
         d = os.path.dirname(test_file)
         chain = []
         while True:
@@ -198,11 +202,17 @@ class XCache:
             if not d:
                 break
             d = os.path.dirname(d)
-        for c in sorted(chain):
-            parts.append("%s=%s" % (c, self.sha(c) or "-"))
-        for c in CONFIG_FILES:
-            parts.append("%s=%s" % (c, self.sha(c) or "-"))
-        return hashlib.sha256("|".join(parts).encode()).hexdigest()[:24]
+        parts += [(c, self.sha(c)) for c in sorted(chain)]
+        parts += [(c, self.sha(c)) for c in CONFIG_FILES]
+        return parts
+
+    def file_key(self, test_file):
+        parts = self.key_parts(test_file)
+        s = [parts[0][0], parts[0][1] or "-"] + ["%s=%s" % (c, h or "-") for c, h in parts[1:]]
+        return hashlib.sha256("|".join(s).encode()).hexdigest()[:24]
+
+    def _name_key(self, test_file):
+        return hashlib.sha256(("name|" + test_file).encode()).hexdigest()[:24]
 
     def _path(self, kind, key):
         return os.path.join(self.dir, kind, key[:2], key + ".json")
@@ -253,11 +263,14 @@ class XCache:
         e = self._get("map", self.file_key(test_file))
         if e is None or any(self.sha(r) != h for r, h in e.get("deps", {}).items()):
             self.map_misses += 1
+            if test_file not in self.invalid:
+                self.invalid[test_file] = self._why_invalid(test_file, e)
             return None
         cs = e.get("collect_sha", {})
         if any(self.sha(r) != cs.get(r) for r in e.get("collect", {})):
             e["collect"] = {r: v for r, v in e["collect"].items() if self.sha(r) == cs.get(r)}
         self.map_hits += 1
+        self.valid.add(test_file)
         return e
 
     def put_map(self, test_file, entry):
@@ -268,7 +281,40 @@ class XCache:
             used.discard(test_file)
             entry["deps"] = {r: self.sha(r) for r in sorted(used)}
             entry["collect_sha"] = {r: self.sha(r) for r in sorted(entry.get("collect", {}))}
-            self._put("map", self.file_key(test_file), entry)
+            entry["key_parts"] = {r: h for r, h in self.key_parts(test_file)}
+            key = self.file_key(test_file)
+            self._put("map", key, entry)
+            # the last entry stored for this test file, by name: when the key changes (the test file,
+            # a conftest.py or a config file changed), it says which file did (invalidation)
+            self._put("mapname", self._name_key(test_file), {"key": key})
+
+    def _why_invalid(self, test_file, e):
+        """The files whose change made the stored entry of a test file invalid: changed or deleted
+        files it depends on, or the files its key is made of. None when no entry was stored for it
+        (never mapped, or stored by a dyetb that kept no name record)."""
+        if e is None:
+            last = self._get("mapname", self._name_key(test_file))
+            e = self._get("map", last["key"]) if isinstance(last, dict) and last.get("key") else None
+            if e is None:
+                return None
+            changed = [r for r, h in (e.get("key_parts") or {}).items() if self.sha(r) != h]
+        else:
+            changed = []
+        changed += [r for r, h in e.get("deps", {}).items() if self.sha(r) != h]
+        return sorted(set(changed)) or None
+
+    def invalidation(self, top=10):
+        """How many stored map entries this run found and discarded as no longer valid, of how many
+        stored entries it looked up (`stored`: the valid ones and these), and the files whose change
+        caused it, most entries first (a file counts once for every entry it invalidated)."""
+        bad = {f: why for f, why in self.invalid.items() if why}
+        count = {}
+        for why in bad.values():
+            for r in why:
+                count[r] = count.get(r, 0) + 1
+        ranked = sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))
+        return {"entries": len(bad), "stored": len(bad) + len(self.valid - set(bad)), "files_changed": len(ranked),
+                "top": [{"file": r, "entries": n, "deleted": self.sha(r) is None} for r, n in ranked[:top]]}
 
     def get_imp(self, rel):
         if not self.on or self.sha(rel) is None:

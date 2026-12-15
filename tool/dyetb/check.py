@@ -96,6 +96,23 @@ def _cache_line_(cs):
     return "Cache: partial, %d%% (%s)." % (cs["percent"], what)
 
 
+def _invalid_line(report):
+    """When stored map entries were found no longer valid: how many of those looked up, and the files whose change caused
+    it, with the number of entries each invalidated (xcache.XCache.invalidation)."""
+    inv = report.get("cache_invalidated") or {}
+    if not inv.get("entries"):
+        return None
+    top = inv.get("top") or []
+    more = inv.get("files_changed", 0) - len(top)
+    n, of = inv["entries"], inv.get("stored", inv["entries"])
+    return ("Cache: %d of %d stored map entries %s no longer valid and %s discarded (%d%% still valid); the files "
+            "whose change caused it (entries each): %s%s." % (n, of, "was" if n == 1 else "were", "was" if n == 1 else "were",
+                                                              int(100 * (of - n) / max(1, of)),
+                                                              ", ".join("%s%s (%d)" % (t["file"], " (deleted)" if t.get("deleted") else "", t["entries"])
+                                                                        for t in top),
+                                                              " and %d more" % more if more > 0 else ""))
+
+
 def _cache_first_line(report):
     """With a cold or partial cache and nothing judged, the first line says so: an empty result then
     is not "no weak tests"."""
@@ -411,14 +428,21 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     cache = None
     wctx = {}       # dyetb warm: test counts, measured times and deferred files, for the times report
 
+    def note_invalid():
+        if cache is not None and getattr(cache, "xc", None) is not None and cache.xc.on:
+            report["cache_invalidated"] = cache.xc.invalidation()
+
     def finish(code, msg=None):
         tm["total_s"] = round(time.perf_counter() - t_start, 2)
         report["exit"] = code
         note = keep_note(ws, code, report)
+        note_invalid()
         if msg and not warm:
             report.setdefault("cache_state", {"state": None})
             first = _cache_first_line(report)
             msg = ((first + "\n") if first else "") + msg + "\n  " + _cache_line(report["cache_state"], (report.get("cache") or {}).get("reuse"))
+        if msg and _invalid_line(report):
+            msg += "\n  " + _invalid_line(report)
         if msg:
             print(msg, file=out)
             if note:
@@ -946,6 +970,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         tm["total_s"] = round(time.perf_counter() - t_start, 2)
         report["exit"] = code
         note = keep_note(ws, code, report)
+        note_invalid()
         _print_report(report, out)
         if note:
             print(note, file=out)
@@ -2113,6 +2138,8 @@ def _print_report(r, out):
         p(first)
     p("dyetb check: %s (%d with code) in %s (base: %s)" % (n_(changed, "changed line"), execu, n_(len(files), "file"), r["base_how"]))
     p("  " + _cache_line(r.get("cache_state") or {"state": None}, (r.get("cache") or {}).get("reuse")))
+    if _invalid_line(r):
+        p("  " + _invalid_line(r))
     if r.get("setup"):
         p("  Setup %s" % r["setup"])
     if (r.get("fork_server") or {}).get("dropped"):
