@@ -41,7 +41,7 @@ def main(argv=None):
     c.add_argument("--no-cache", action="store_true", help="do not read or write the cache")
     c.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     c.add_argument("--jobs", type=int, default=0, metavar="N",
-                   help="map test files in N worker processes at once, each in its own copy of the repo "
+                   help="map test files, and run the screening runs, in N worker processes at once, each in its own copy of the repo "
                         "(default: DYETB_JOBS, else the number of CPUs; 1: one at a time)")
     c.add_argument("--stop-before", type=parse_stop_before, default=None, metavar="MINUTES",
                    help="stop the work this long before the budget ends, so a cache save after dyetb always has time "
@@ -84,7 +84,7 @@ def main(argv=None):
     w.add_argument("--merge", nargs="+", metavar="DIR",
                    help="combine the cache folders of finished shards into --cache-dir (default .dyetb/cache); maps nothing")
     w.add_argument("--jobs", type=int, default=0, metavar="N",
-                   help="map test files in N worker processes at once, each in its own copy of the repo "
+                   help="map test files, and run the screening runs, in N worker processes at once, each in its own copy of the repo "
                         "(default: DYETB_JOBS, else the number of CPUs; 1: one at a time)")
 
     k = sub.add_parser("keep", help="(experimental) keep a new test only if it catches a break no existing test catches")

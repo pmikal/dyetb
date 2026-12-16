@@ -18,7 +18,7 @@ inputs:
     description: Stop dyetb's work this long before the budget ends, so the cache save after it always has time (dyetb's --stop-before, minutes or e.g. 30s). Empty uses dyetb's default (warm 10% of the budget).
     default: ""
   jobs:
-    description: Worker processes for the coverage map (dyetb's --jobs). Empty uses the runner's CPUs; "1" maps one test file batch at a time.
+    description: Worker processes for the coverage map and the screening runs (dyetb's --jobs). Empty uses the runner's CPUs; "1" runs one test file batch or screening run at a time.
     default: ""
   python-version:
     description: Python version to set up with actions/setup-python. Empty, use the Python already on PATH.

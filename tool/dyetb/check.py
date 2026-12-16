@@ -22,7 +22,7 @@ from .engine import CAUGHT, NOT_TRIED, UNRELIABLE, judge  # noqa: F401  (re-expo
 from .covmap import read_lines
 from .filter_rules import Filter
 from .imports import ImportGraph
-from .mapping import Cache, Meter, Progress, map_files, mods_in, mods_out, read_external, state_key
+from .mapping import Cache, Meter, Progress, map_files, mods_in, mods_out, read_external, run_batches, state_key
 from .mutants import FileModel
 from .workspace import Workspace, default_jobs, keep_note, note_crash
 from .xcache import XCache
@@ -149,6 +149,7 @@ def package_root(root, rel):
 
 
 SCREEN_RUNS = 3
+PARALLEL_SCREEN_MIN_S = 20.0     # a screening run this long or longer runs beside the others in a copy of the repo
 
 
 def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progress, startup=0.0, durations=None, xc=None,
@@ -195,30 +196,61 @@ def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progre
             progress.note("screening: resuming from a partial cache: %d of %d runs for these %d tests were already done"
                           % (len(runs), SCREEN_RUNS, len(judges)))
         clean_t = sum((durations or {}).get(t, 0.0) for t in judges) + startup
-        for i in range(len(runs), SCREEN_RUNS):
+        jset_ = set(judges)
+        cut = {}
+
+        def one_run(w, i):
+            """Screening run i in copy w: every judge, in one pytest process, as with one worker."""
             left = deadline - time.perf_counter()
             if left <= 1:
-                return False, aside_cov, first
+                return None
             progress.note("screening run %d of %d (%d tests)" % (i + 1, SCREEN_RUNS, len(judges)))
-            data = os.path.join(ws.tmp, "screen%d.data" % i)
+            data = os.path.join(w.tmp, "screen%d.data" % i)
             meter = Meter(progress, "screening run %d of %d" % (i + 1, SCREEN_RUNS), len(judges), "tests")
-            jset_ = set(judges)
-            run = ws.run_pytest(nodeids=judges, timeout=min(left, max(60.0, 10 * clean_t)), cov_data=data,
-                                cov_include=[ws.path(r) for r in measured],
-                                tick=(lambda ids, m=meter: m.update(len(set(ids) & jset_))) if progress.detail else None)
+            run = w.run_pytest(nodeids=judges, timeout=min(left, max(60.0, 10 * clean_t)), cov_data=data,
+                               cov_include=[w.path(r) for r in measured],
+                               tick=(lambda ids, m=meter: m.update(len(set(ids) & jset_))) if progress.detail else None)
             if run.timed_out and left <= max(60.0, 10 * clean_t):
-                info["tests_done_in_cut_run"] = meter.done
-                return False, aside_cov, first
+                cut[i] = meter.done
+                return ("timed out",)
             meter.update(len(judges), force=meter.done < len(judges))
-            got, _, _ = read_lines(ws, data, list(measured), shared=run.shared)
-            runs.append({"outcomes": {t: ("timeout" if run.timed_out else run.tests.get(t, {}).get("outcome", "not run"))
-                                      for t in judges},
-                         "durations": {t: run.tests.get(t, {}).get("duration", 0.0) for t in judges},
-                         "modules": mods_out(ws, run.modules) if i == 0 else {},
-                         "lines": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in got.items()}})
+            got, _, _ = read_lines(w, data, list(measured), shared=run.shared)
+            return {"outcomes": {t: ("timeout" if run.timed_out else run.tests.get(t, {}).get("outcome", "not run"))
+                                 for t in judges},
+                    "durations": {t: run.tests.get(t, {}).get("duration", 0.0) for t in judges},
+                    "modules": mods_out(w, run.modules) if i == 0 else {},
+                    "lines": {r: {str(k): sorted(v) for k, v in per.items()} for r, per in got.items()}}
+
+        todo = list(range(len(runs), SCREEN_RUNS))
+        # the runs left at once, each in its own copy of the repo (as the map's batches), when there is
+        # more than one worker and a run is long enough to be worth a copy (or the copies exist already)
+        together = (len(todo) > 1 and min(ws.jobs or default_jobs(), len(todo)) > 1
+                    and (clean_t >= PARALLEL_SCREEN_MIN_S or ws.__dict__.get("_workers")))
+        if together:
+            info["parallel"] = min(ws.jobs or default_jobs(), len(todo))
+            done = run_batches(ws, todo, one_run, progress)
+        else:
+            done = {}
+            for i in todo:
+                done[i] = one_run(ws, i)
+                if not isinstance(done[i], dict):
+                    break
+                runs.append(done[i])
+                info["runs_done"] = len(runs)
+                if cache and len(runs) < SCREEN_RUNS:
+                    cache.put("screen-run", parts, runs)
+            done = {}
+        for i in todo:
+            if isinstance(done.get(i), dict):
+                runs.append(done[i])
+        if together:
             info["runs_done"] = len(runs)
-            if cache and len(runs) < SCREEN_RUNS:
-                cache.put("screen-run", parts, runs)
+        if len(runs) < SCREEN_RUNS:
+            if cut:
+                info["tests_done_in_cut_run"] = max(cut.values())
+            if cache and together and len(runs) > info["runs_from_cache"]:
+                cache.put("screen-run", parts, runs)       # finished runs are kept, as one at a time
+            return False, aside_cov, first
         if cache:
             cache.put("screen", parts, runs)
     jset = set(judges)
