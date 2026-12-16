@@ -17,6 +17,9 @@ inputs:
   stop-before:
     description: Stop dyetb's work this long before the budget ends, so the cache save after it always has time (dyetb's --stop-before, minutes or e.g. 30s). Empty uses dyetb's default (warm 10% of the budget).
     default: ""
+  map-share:
+    description: The share of the budget a check may spend on the coverage map, in percent (dyetb's --map-share). When it ends, the check judges with the map it has; lines an unmapped test file may reach are "not judged: map incomplete", never findings. Empty uses dyetb's default (40).
+    default: ""
   jobs:
     description: Worker processes for the coverage map and the screening runs (dyetb's --jobs). Empty uses the runner's CPUs; "1" runs one test file batch or screening run at a time.
     default: ""
@@ -127,6 +130,7 @@ runs:
         DYETB_BUDGET: ${{ inputs.budget }}
         DYETB_JOBS: ${{ inputs.jobs }}
         DYETB_STOP_BEFORE: ${{ inputs.stop-before }}
+        DYETB_MAP_SHARE: ${{ inputs.map-share }}
         DYETB_SAMPLE: ${{ inputs.sample }}
         DYETB_GROUP: ${{ inputs.group }}
         DYETB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -208,6 +212,7 @@ runs:
         DYETB_BUDGET: ${{ inputs.budget }}
         DYETB_JOBS: ${{ inputs.jobs }}
         DYETB_STOP_BEFORE: ${{ inputs.stop-before }}
+        DYETB_MAP_SHARE: ${{ inputs.map-share }}
         DYETB_OUT: ${{ runner.temp }}/dyetb-out
         PYTEST_ADDOPTS: ${{ inputs.pytest-args }}
       run: bash "${{ github.action_path }}/action/run.sh"
@@ -234,6 +239,7 @@ runs:
         DYETB_BUDGET: ${{ inputs.budget }}
         DYETB_JOBS: ${{ inputs.jobs }}
         DYETB_STOP_BEFORE: ${{ inputs.stop-before }}
+        DYETB_MAP_SHARE: ${{ inputs.map-share }}
         DYETB_FEEDBACK: ${{ inputs.feedback }}
         DYETB_BASE_INPUT: ${{ inputs.base }}
         PR_NUMBER: ${{ github.event.pull_request.number }}

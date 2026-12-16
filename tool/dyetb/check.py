@@ -301,7 +301,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
               use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
               progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
               tasks_dir=None, suite=None, jobs=0, shard=None, shard_seed=0, defer=None, defer_slowest=0,
-              times_report=None, stop_before_s=None):
+              times_report=None, stop_before_s=None, map_share=None):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break."""
@@ -319,12 +319,16 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         stop_before_s = 0.1 * budget_s
     stop_before_s = min(max(0.0, stop_before_s or 0.0), 0.9 * budget_s)
     deadline = t_start + budget_s - max(reserve, stop_before_s)
+    # --map-share: a check maps for at most this share of its budget, then judges with the map it has;
+    # lines a test file left unmapped may reach are "not judged: map incomplete" (_not_judged_map)
+    map_share = min(1.0, max(0.05, map_share if map_share is not None else MAP_SHARE))
+    map_deadline = deadline if warm else min(deadline, t_start + map_share * budget_s)
     pg = Progress(t_start, progress_stream, quiet, detail=warm)
     root = os.path.abspath(root)
     cfg = load_config(root)
     filt = Filter(user_calls=cfg.get("arid_calls", ()), disabled=cfg.get("disable_rules", ()))
     report = {"schema_version": 1, "tool": "dyetb check", "version": __version__, "root": root, "footer": FOOTER,
-              "budget_s": budget_s, "stop_before_s": round(stop_before_s, 1), "mode": "warm: map and screen only, no breaks" if warm else "full" if full else "narrow, then wider for every negative verdict"}
+              "budget_s": budget_s, "stop_before_s": round(stop_before_s, 1), "map_share": None if warm else map_share, "mode": "warm: map and screen only, no breaks" if warm else "full" if full else "narrow, then wider for every negative verdict"}
 
     report["all_tests"] = not stop_first
     pg.phase("finding changed lines")
@@ -671,7 +675,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             if warm:
                 wst["test_files"] = list(wide)
                 wst["map"]["test_files"] = len(wide)
-            cmap, minfo = map_files(ws, wide if warm else narrow, list(changes), deadline, cache, pg)
+            cmap, minfo = map_files(ws, wide if warm else narrow, list(changes), deadline if warm else map_deadline, cache, pg)
         tm["coverage_map_s"] = round(time.perf_counter() - t_mark, 2)
         if warm:
             # mapped: the test files with a stored, valid entry (the count cache-status gives)
@@ -697,9 +701,19 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         if not minfo["complete"] and warm:
             here = max(minfo.get("files_seen_done", 0), minfo.get("files_mapped", 0)) - minfo.get("from_cache", 0)
             return finish(3, warm_end(False, minfo.get("wall_s", 0.0), here))
-        if not minfo["complete"]:
+        if not minfo["complete"] and (narrow is None or not cmap.clean or not minfo.get("unmapped")):
             return finish(3, _setup_unfinished(report, "the coverage map", "%d of %d test files mapped"
                                                % (minfo["files_mapped"], minfo["test_files"])))
+        if not minfo["complete"]:
+            # judge with the partial map: what the unmapped test files may reach is not judged (_not_judged_map)
+            why = "share" if time.perf_counter() < deadline - 1 else "budget"
+            report["map_incomplete"] = {"files": list(minfo["unmapped"]), "mapped": minfo["files_mapped"],
+                                        "of": minfo["test_files"], "map_share": map_share, "stopped_by": why}
+            pg.note("coverage map: %d of %d test files mapped when the %s ended; judging with the map so far "
+                    "(lines the other %d may reach are not judged)" % (
+                        minfo["files_mapped"], minfo["test_files"],
+                        "mapping share (%d%% of the budget, --map-share)" % round(100 * map_share) if why == "share"
+                        else "budget", len(minfo["unmapped"])))
         stray = sorted(n for n in cmap.clean if not os.path.exists(ws.path(n.split("::", 1)[0])))
         if cmap.clean and len(stray) == len(cmap.clean):     # safety net: no mapped test id names a file in the copy
             return finish(2, _ids_mismatch(stray))
@@ -712,6 +726,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         # tests of the files whose import at collection runs a changed line
         # that a test runs judge it too
         cmap.graph, cmap.credit = graph, {}
+        cmap.map_deadline = map_deadline
         _credit_importers(cmap.lines, models, graph, cmap.clean, cmap.credit)
         report["judges_from_imports"] = sum(len(ts) for per in cmap.credit.values() for ts in per.values())
 
@@ -929,6 +944,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         report["cross_commit"] = cache.xc.stats() if cache.xc.on else None
         _not_judged_uncollected(report, graph if not full else None, changes, breaks, files_report)
         _not_judged_deferred(report, graph if not full else None, changes, breaks, files_report)
+        _not_judged_map(report, graph if not full else None, changes, breaks, files_report)
         for x in breaks:
             if x["status"] == "only set-aside tests":
                 files_report[x["file"]]["reached"].remove(x["line"]) if x["line"] in files_report[x["file"]]["reached"] else None
@@ -970,7 +986,11 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             over_cap = [x["id"] for x in shown if x["id"] not in keep]
             shown = [x for x in shown if x["id"] in keep]
         shown.sort(key=lambda x: (x["file"], x["line"]))
+        for x in shown:     # "not certain": checked against part of the tests that could notice it
+            x["certain"] = not x.get("checked_against")
         report["findings"] = shown
+        report["findings_count"] = {"certain": sum(1 for x in shown if x["certain"]),
+                                    "not_certain": sum(1 for x in shown if not x["certain"])}
         _attach_tasks(report, root, tasks_dir)
         report["cap"] = {"rule": "%d x changed files (TSE §2.3)" % cap_factor, "value": cap, "over_cap_not_shown": over_cap}
         report["budget"] = {"budget_s": budget_s, "used_s": round(time.perf_counter() - t_start, 2),
@@ -979,23 +999,29 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         report["cache"].update({"hits": cache.hits, "misses": cache.misses,
                                 "warm": cache.misses == 0 and cache.hits > 0})
         # a check the budget cut short is not a pass
-        incomplete = bool(not_tried) or not (report.get("widening") or {}).get("complete", True) \
+        incomplete = bool(not_tried) or bool((report.get("not_judged_map") or {}).get("lines")) \
+            or not (report.get("widening") or {}).get("complete", True) \
             or not (report.get("callers_check") or {}).get("complete", True) \
             or not (report.get("subprocess_check") or {}).get("complete", True) \
             or not (report.get("survivor_guard") or {}).get("complete", True)
         report["budget_ran_out"] = incomplete
         blocked = report["not_judged_unreliable"] or (report.get("not_judged_uncollected") or {}).get("lines") \
-            or (report.get("not_judged_deferred") or {}).get("lines")
+            or (report.get("not_judged_deferred") or {}).get("lines") \
+            or (report.get("not_judged_map") or {}).get("lines")
         code = 1 if shown else (BUDGET if incomplete else (NOTHING_JUDGED if blocked else 0))
         if not any(x["status"] in JUDGED for x in breaks):     # a check that judged nothing is never reported as a pass
             code = BUDGET if incomplete else NOTHING_JUDGED
-            report["nothing_judged"] = ("the budget ran out before the first break" if incomplete
+            report["nothing_judged"] = ("the coverage map was not complete when its share of the budget ended"
+                                        if incomplete and not not_tried and (report.get("not_judged_map") or {}).get("lines")
+                                        else "the budget ran out before the first break" if incomplete
                                         else "every break tried had a test set aside as unreliable"
                                         if report["not_judged_unreliable"]
                                         else "test files that import the changed code failed to collect"
                                         if (report.get("not_judged_uncollected") or {}).get("lines")
                                         else "test files that import the changed code were deferred and are not mapped yet"
                                         if (report.get("not_judged_deferred") or {}).get("lines")
+                                        else "the coverage map was not complete when its share of the budget ended"
+                                        if (report.get("not_judged_map") or {}).get("lines")
                                         else "no changed line has a test that can judge a break")
         if ws.server_dropped:
             report["fork_server"] = {**report.get("fork_server", {}), "dropped": ws.server_dropped}
@@ -1080,9 +1106,10 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
     w["extra_test_files"] = len(extra)
     pg.phase("widening", "%d survivors and %d unreached lines, checked against %d more test files"
              % (len(surv_before), n_neg_before, len(extra)))
-    wmap, winfo = map_files(ws, extra, list(changes), deadline, cache, pg, label="wider map")
+    wmap, winfo = map_files(ws, extra, list(changes), getattr(cmap, "map_deadline", deadline), cache, pg, label="wider map")
     w["map"] = winfo
     w["complete"] = winfo["complete"]
+    w["unmapped_files"] = list(winfo.get("unmapped") or [])
     mapped_files = len(narrow) + winfo["files_mapped"]
     for t, r in wmap.clean.items():
         cmap.clean.setdefault(t, r)
@@ -1588,9 +1615,11 @@ def _widen_ordered(report, ws, models, changes, cmap, narrow, wide, dist, breaks
             stop_why = "every negative verdict was settled"
             break
         batch = extra[i:i + size]
-        bmap, binfo = map_files(ws, batch, list(changes), deadline, cache, pg, label="wider map %d" % (batches + 1), n_batches=1)
+        bmap, binfo = map_files(ws, batch, list(changes), getattr(cmap, "map_deadline", deadline), cache, pg,
+                                label="wider map %d" % (batches + 1), n_batches=1)
         if not binfo["complete"]:
             w["complete"] = False
+            w["unmapped_files"] = list(extra[i:])
             stop_why = "budget"
             break
         i += len(batch)
@@ -1828,6 +1857,7 @@ def _name_matcher(changes):
 
 UNCOLLECTED = "not judged: a test file that imports this code failed to collect"
 DEFERRED_STATUS = "not judged: a test file that imports this code was deferred and is not mapped yet"
+MAP_SHARE = 0.4         # default --map-share: the share of a check's budget it may spend on the coverage map
 CONFIG_EXCLUDED = ("not collected by the repo's pytest configuration (testpaths, python_files, norecursedirs "
                    "or collect_ignore)")
 ROOTS_EXCLUDED = "under none of the test roots in the dyetb configuration (%s)"
@@ -1972,6 +2002,57 @@ def _not_judged_deferred(report, graph, changes, breaks, files_report):
         report["not_judged_deferred"] = out
 
 
+def _not_judged_map(report, graph, changes, breaks, files_report):
+    """Test files the check did not map before its mapping share (--map-share) or its budget ended (the
+    narrow map, then the wider one). In a changed file such a test file imports, a line no mapped test
+    runs is "not judged: map incomplete" (not "run by no test"). A break mapped tests run and did not
+    notice stays a finding, labelled "not certain" with the map percent and the number of unmapped test
+    files that import its file."""
+    mi = report.get("map_incomplete") or {}
+    w = report.get("widening") or {}
+    left = list(mi.get("files", []))
+    left += [f for f in w.get("unmapped_files", []) if f not in set(left)]
+    if graph is None or not left:
+        return
+    lset = set(left)
+    per_file = {rel: sorted(graph.importers_of(rel) & lset) for rel in changes}
+    per_file = {rel: v for rel, v in per_file.items() if v}
+    out = {"files": per_file, "lines": 0, "unmapped_test_files": len(left)}
+    for rel, fr in files_report.items():
+        if rel not in per_file:
+            continue
+        nj = set(fr.get("not_judged_map", []))
+        for k in ("unreached", "import_only", "unreached_budget"):
+            nj |= set(fr.get(k, []))
+            fr[k] = []
+        if nj:
+            fr["not_judged_map"] = sorted(nj)
+            out["lines"] += len(nj)
+    if out["lines"]:
+        report["not_judged_map"] = out
+    wide_n = (report.get("selection") or {}).get("wide_test_files") or 0
+    if not wide_n:
+        return
+    mapped = max(0, wide_n - len(left))
+    pct = _map_pct(mapped, wide_n)
+    label = ("checked against the tests in %d of %d test files that import this code (%d%% of the map); the others "
+             "were not run before %s" % (mapped, wide_n, pct, "the mapping share of the budget ended (--map-share)"
+                                         if mi.get("stopped_by") == "share" else "the budget ended"))
+    old = w.get("label")
+    for x in breaks:
+        if x["status"] not in ("survived", "unstable") or x["file"] not in per_file:
+            continue
+        n = len(per_file[x["file"]])
+        mine = "%s; %s that import%s this code %s not mapped" % (
+            label, n_(n, "test file"), "s" if n == 1 else "", "was" if n == 1 else "were")
+        ca = x.get("checked_against") or ""
+        if old and ca.startswith(old):
+            ca = ca[len(old):].lstrip("; ")
+        x["checked_against"] = mine + ("; " + ca if ca else "")
+        x["map_percent"] = pct
+        x["unmapped_test_files"] = n
+
+
 def _not_judged_by(graph, changes, breaks, files_report, left, key, status):
     """Lines of a changed file that a test file in `left` imports, which no other test noticed: survived
     breaks get `status`, and lines no test ran move to files_report[rel][key]."""
@@ -2009,10 +2090,11 @@ def _categorize(files, models, changes):
         m = models.get(rel)
         c = {"reached": 0, "filtered": 0, "nothing_to_break": 0, "unreached": 0, "import_only": 0,
              "only_set_aside_tests": 0, "only_failing_tests": 0, "unreached_budget": 0, "not_tried_budget": 0,
-             "not_judged_unreliable": 0, "not_judged_uncollected": 0, "not_judged_deferred": 0}
+             "not_judged_unreliable": 0, "not_judged_uncollected": 0, "not_judged_deferred": 0, "not_judged_map": 0}
         unreliable = set(fr.get("not_judged_unreliable", []))
         uncollected = set(fr.get("not_judged_uncollected", []))
         deferred = set(fr.get("not_judged_deferred", []))
+        unmapped = set(fr.get("not_judged_map", []))
         untried = set(fr.get("not_tried_budget", []))
         filt = {int(k) for k in fr.get("filtered", {})}
         nothing = set(fr.get("nothing_to_break", []))
@@ -2030,6 +2112,8 @@ def _categorize(files, models, changes):
                 c["not_judged_uncollected"] += 1
             elif sl in deferred:
                 c["not_judged_deferred"] += 1
+            elif sl in unmapped:
+                c["not_judged_map"] += 1
             elif sl in fr.get("only_set_aside_tests", []):
                 c["only_set_aside_tests"] += 1
             elif sl in fr.get("import_only", []):
@@ -2141,6 +2225,7 @@ def _why_nothing(cnt, b):
                       ("not_judged_unreliable", "run by tests, but a test that runs it was set aside as unreliable"),
                       ("not_judged_uncollected", "not judged: a test file that imports it failed to collect"),
                       ("not_judged_deferred", "not judged: a test file that imports it was deferred and is not mapped yet"),
+                      ("not_judged_map", "not judged: map incomplete (a test file that imports it was not mapped in time)"),
                       ("import_only", "run only when the module is imported"),
                       ("only_failing_tests", "run only by tests that already fail"),
                       ("nothing_to_break", "run by tests but with nothing dyetb can break"),
@@ -2207,6 +2292,9 @@ def _print_report(r, out):
     if cnt.get("not_judged_deferred"):
         p("  %s not judged: a test file that imports %s was deferred and is not mapped yet (listed below)"
           % (n_(cnt["not_judged_deferred"], "line is", "lines are"), "it" if cnt["not_judged_deferred"] == 1 else "them"))
+    if cnt.get("not_judged_map"):
+        p("  %s not judged: map incomplete, a test file that imports %s was not mapped in time (listed below)"
+          % (n_(cnt["not_judged_map"], "line is", "lines are"), "it" if cnt["not_judged_map"] == 1 else "them"))
     if cnt.get("not_judged_unreliable"):
         p("  %s run by tests but not judged: a test that runs %s is unreliable (listed below)"
           % (n_(cnt["not_judged_unreliable"], "line is", "lines are"), "it" if cnt["not_judged_unreliable"] == 1 else "them"))
@@ -2228,6 +2316,10 @@ def _print_report(r, out):
       % (b["breaks_tried"], n_(b["breaks_possible"], "break"), b["used_s"], b["budget_s"], caught, surv,
          ", only in some runs %d" % unst if unst else "",
          " (%d findings shown, %d not shown; see below)" % (len(r["findings"]), hidden) if hidden else ""))
+    fc = r.get("findings_count") or {}
+    if fc.get("not_certain"):
+        p("  Findings: %d certain, %d not certain (checked against part of the tests; each says why)"
+          % (fc.get("certain", 0), fc["not_certain"]))
     if b["breaks_not_tried"]:
         p("  The budget ran out: %s not tried." % n_(b["breaks_not_tried"], "break was", "breaks were"))
     t = r.get("timing", {})
@@ -2297,6 +2389,10 @@ def _print_report(r, out):
         p("No break was shown to go unnoticed, but %s not judged because a test file that imports the code was"
           " deferred from the warm-up and is not mapped yet (listed below). This is not a pass (exit %d).\n"
           % (n_(cnt["not_judged_deferred"], "line was", "lines were"), r["exit"]))
+    elif cnt.get("not_judged_map"):
+        p("No break was shown to go unnoticed, but %s not judged because the coverage map was not complete: a test"
+          " file that imports the code was not mapped in time (listed below). This is not a pass (exit %d).\n"
+          % (n_(cnt["not_judged_map"], "line was", "lines were"), r["exit"]))
     else:
         p("Every break tried was noticed by at least one test.\n")
     nju = r.get("not_judged_uncollected") or {}
@@ -2338,6 +2434,22 @@ def _print_report(r, out):
                 p("  %s: %s %s" % (rel, lines_word(ls), _ranges(ls)))
                 p("      deferred: %s" % ", ".join(njd["files"][rel][:3]) + (" and %d more" % (len(njd["files"][rel]) - 3)
                                                                          if len(njd["files"][rel]) > 3 else ""))
+        p("")
+    njm = r.get("not_judged_map") or {}
+    if njm.get("lines"):
+        mi = r.get("map_incomplete") or {}
+        nf = njm.get("unmapped_test_files", 0)
+        p("Not judged: map incomplete. %s not mapped before %s, so not run, and might" % (
+            n_(nf, "test file was", "test files were"), "the mapping share of the budget ended (%d%%, --map-share)"
+            % round(100 * mi["map_share"]) if mi.get("stopped_by") == "share" else "the budget ended"))
+        p("notice a break here (these lines are not reported as \"no test noticed\" or \"no test runs\"; a warm-up,")
+        p("or a larger --budget or --map-share, ends this):")
+        for rel in sorted(njm["files"]):
+            ls = r["files"].get(rel, {}).get("not_judged_map", [])
+            if ls:
+                p("  %s: %s %s" % (rel, lines_word(ls), _ranges(ls)))
+                p("      not mapped: %s" % ", ".join(njm["files"][rel][:3]) + (" and %d more" % (len(njm["files"][rel]) - 3)
+                                                                             if len(njm["files"][rel]) > 3 else ""))
         p("")
     if r.get("not_judged_unreliable"):
         p("Not judged: a test that runs this line is unreliable (it caught the break, then failed on unchanged code,")

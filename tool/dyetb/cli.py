@@ -14,6 +14,14 @@ def parse_stop_before(s):
     return parse_duration(s)
 
 
+def parse_share(s):
+    """--map-share: a percentage of the budget, 5 to 100 (40, 40%)."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*%?\s*", s)
+    if not m or not 5 <= float(m.group(1)) <= 100:
+        raise argparse.ArgumentTypeError("a share of the budget looks like 40 or 40%% (5 to 100)")
+    return float(m.group(1)) / 100.0
+
+
 def parse_duration(s):
     m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*", s)
     if not m:
@@ -43,6 +51,9 @@ def main(argv=None):
     c.add_argument("--jobs", type=int, default=0, metavar="N",
                    help="map test files, and run the screening runs, in N worker processes at once, each in its own copy of the repo "
                         "(default: DYETB_JOBS, else the number of CPUs; 1: one at a time)")
+    c.add_argument("--map-share", type=parse_share, default=None, metavar="PERCENT",
+                   help="spend at most this share of the budget on the coverage map, then judge with the map so far; "
+                        "lines an unmapped test file may reach are \"not judged: map incomplete\" (default 40)")
     c.add_argument("--stop-before", type=parse_stop_before, default=None, metavar="MINUTES",
                    help="stop the work this long before the budget ends, so a cache save after dyetb always has time "
                         "(minutes, or with a unit: 30s, 5m; default: 2%% of the budget, 1 s to 30 s, as before)")
@@ -153,7 +164,7 @@ def _dispatch(a):
                          use_fork=not a.no_fork, stop_first=not a.all_tests, full=a.full,
                          cache_dir=a.cache_dir, use_cache=not a.no_cache, coverage_data=a.coverage_data,
                          quiet=a.quiet, lazy_screen=a.x_lazy_screen, cross_commit=not a.x_no_cross_commit, ordered_widen=a.x_ordered_widen,
-                         tasks_dir=a.tasks_dir, jobs=a.jobs, stop_before_s=a.stop_before)
+                         tasks_dir=a.tasks_dir, jobs=a.jobs, stop_before_s=a.stop_before, map_share=a.map_share)
     if a.cmd == "verify":
         from .verify import run_verify
         if a.all_dir is not None:

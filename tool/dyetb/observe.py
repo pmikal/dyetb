@@ -18,7 +18,7 @@ TIMINGS = ("copy_s", "choosing_s", "coverage_map_s", "screening_s", "fork_server
            "setup_s", "breaking_s", "widening_s", "survivor_checks_s", "total_s")
 LINE_COUNTS = ("reached", "filtered", "nothing_to_break", "unreached", "import_only",
                "only_set_aside_tests", "only_failing_tests", "unreached_budget", "not_tried_budget",
-               "not_judged_unreliable", "not_judged_uncollected", "not_judged_deferred")
+               "not_judged_unreliable", "not_judged_uncollected", "not_judged_deferred", "not_judged_map")
 
 
 def digest(key):
@@ -101,7 +101,9 @@ def measurement(report, rc):
         status = "partial"
     else:
         status = "complete"
-    findings = [{"id": b["id"], "operator": b["operator"], "status": b["status"]}
+    # certain: False for a "not certain" finding (checked against part of the tests that could notice it)
+    findings = [{"id": b["id"], "operator": b["operator"], "status": b["status"], "certain": not b.get("checked_against"),
+                 **({"unmapped_test_files": b["unmapped_test_files"]} if b.get("unmapped_test_files") else {})}
                 for b in report.get("findings", []) if re.fullmatch("[a-f0-9]{12}", b["id"])
                 and b["operator"] in ("AOR", "LCR", "ROR", "UOI", "SBR", "EXT")
                 and b["status"] in ("survived", "unstable")]

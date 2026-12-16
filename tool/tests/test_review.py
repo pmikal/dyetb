@@ -171,3 +171,15 @@ def test_project_feedback_does_not_hide_another_projects_finding(tmp_path):
     assert invoke("feedback", tmp_path, "api", "abc", "useful", "--actor", "human") == 0
     report = summary(tmp_path)
     assert [f["run_id"] for f in report["pending"]] == ["core"]
+
+
+def test_findings_certain_and_not_certain(tmp_path):
+    artifact(tmp_path / "r1", "a", "pr1", 1, [("f1", "SBR"), ("f2", "AOR"), ("f3", "ROR")])
+    data = json.loads((tmp_path / "r1" / "metrics.json").read_text())
+    data["findings"][1]["certain"] = False      # a "not certain" finding (checked against part of the map)
+    data["findings"][1]["unmapped_test_files"] = 3
+    data["findings"][2]["certain"] = True
+    (tmp_path / "r1" / "metrics.json").write_text(json.dumps(data))
+    stats = summary(tmp_path)["totals"]
+    # f1 has no "certain" (metrics from before it was recorded): counted as certain
+    assert stats["findings"] == 3 and stats["findings_certain"] == 2 and stats["findings_not_certain"] == 1

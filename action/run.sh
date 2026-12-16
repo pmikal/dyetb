@@ -41,6 +41,7 @@ else
   fi
   cmd=(python -m dyetb check "$P" "${args[@]}" --budget "$DYETB_BUDGET" --json "$OUT/report.json")
   [ -n "${DYETB_STOP_BEFORE:-}" ] && cmd+=(--stop-before "$DYETB_STOP_BEFORE")
+  [ -n "${DYETB_MAP_SHARE:-}" ] && cmd+=(--map-share "$DYETB_MAP_SHARE")
 fi
 t0=$(date +%s)
 if [ "$DYETB_MODE" = warm ]; then

@@ -146,6 +146,9 @@ def _totals(rows):
         prs_budget_exhausted=len({r["pr_id"] for r in rows if r["budget_exhausted"]}),
         intent_runs=len(checks), intent={k: sum(c.get(k, 0) for c in checks) for k in INTENT},
         findings=len(findings), findings_by_operator=dict(Counter(f["operator"] for f in findings)),
+        # metrics written before the label was recorded have no "certain": counted as certain
+        findings_certain=sum(1 for f in findings if f.get("certain", True)),
+        findings_not_certain=sum(1 for f in findings if not f.get("certain", True)),
         lines=lines, unjudged_lines=sum(n for k, n in lines.items() if k not in ("reached", "filtered", "nothing_to_break")),
         unjudged_breaks=sum(r["tried"] - r["judged"] for r in rows),
         cache=dict(runs=len(caches), warm=sum(bool(c.get("warm")) for c in caches),
@@ -236,6 +239,8 @@ def _show(report, limit, details):
           f"{latest['judged_prs']} with judgments  {latest['prs_with_findings']} with findings  "
           f"{latest['prs_budget_exhausted']} exhausted budget")
     stats = report["totals"]
+    print(f"Findings  {stats['findings']} total  {stats['findings_certain']} certain  "
+          f"{stats['findings_not_certain']} not certain (checked against part of the tests)")
     print(f"Breaks  {stats['caught']} caught  {stats['survived']} survived  {stats['unstable']} unstable  "
           f"{stats['unjudged_breaks']} unjudged  {stats['breaks_not_tried']} not tried")
     if stats["non_test_catches"]:
@@ -247,7 +252,7 @@ def _show(report, limit, details):
             print(f"{kind}  p50 {elapsed['p50_s']}  p95 {elapsed['p95_s']}  n={elapsed['n']}")
     for day, row in report["daily"].items():
         print(f"{day} UTC  {row['statuses']}  {row['judged']}/{row['tried']} judged  "
-              f"{row['findings']} findings  {row['budget_exhausted']} exhausted budget")
+              f"{row['findings']} findings ({row['findings_not_certain']} not certain)  {row['budget_exhausted']} exhausted budget")
         for status, reasons in row["reasons_by_status"].items():
             if reasons:
                 print(" ", status, reasons)

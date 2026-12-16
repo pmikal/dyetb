@@ -302,10 +302,13 @@ def map_files(ws, test_files, measured, deadline, cache, progress, label="covera
     for i, batch in enumerate(batches):     # merged in batch order, however many ran at once
         got = cached.get(i, ran.get(i))
         if got is None or isinstance(got, tuple):
+            # a partial map keeps every batch that finished; the files of the others are listed
             info["complete"] = False
-            if isinstance(got, tuple):
+            if isinstance(got, tuple) and info["timed_out_batch"] is None:
                 info["timed_out_batch"] = i + 1
-            break
+            if batch is not None:
+                info.setdefault("unmapped", []).extend(batch)
+            continue
         if i in cached:
             info["from_cache"] += 1
         if got.get("collection_incomplete"):
@@ -515,10 +518,12 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
     for i, batch in enumerate(batches):     # merged in batch order, however many ran at once
         got = ran.get(i)
         if got is None or isinstance(got, tuple):
+            # a partial map keeps every batch that finished; the files of the others are listed
             info["complete"] = False
-            if isinstance(got, tuple):
+            if isinstance(got, tuple) and info["timed_out_batch"] is None:
                 info["timed_out_batch"] = i + 1
-            break
+            info.setdefault("unmapped", []).extend(batch)
+            continue
         if got["crashed"]:
             info.setdefault("crashed_batches", []).append({"files": batch[:5], "tail": got["tail"]})
         bl, braw, bm, bc = got["bl"], got["braw"], got["bm"], got["bc"]
