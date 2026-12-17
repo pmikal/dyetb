@@ -208,9 +208,11 @@ def run_batches(ws, todo, run_one, progress=None):
         return out
     pool_ws = ws.__dict__.setdefault("_workers", [])     # clones, kept for later maps of this run
     lock, stop = threading.Lock(), threading.Event()
+    made = [len(pool_ws)]       # worker numbers given out, including clones still being copied
 
     def take():
-        # the main copy is worker 0; a clone is made the first time one more is needed
+        # the main copy is worker 0; a clone is made the first time one more is needed. The copy is
+        # made outside the lock, so the workers' copies are made at the same time, not one after another
         with lock:
             if not ws.__dict__.get("_main_busy"):
                 ws._main_busy = True
@@ -219,10 +221,13 @@ def run_batches(ws, todo, run_one, progress=None):
                 if not x._busy:
                     x._busy = True
                     return x
-            w = ws.clone(len(pool_ws) + 1)
-            w._busy = True
+            made[0] += 1
+            k = made[0]
+        w = ws.clone(k)
+        w._busy = True
+        with lock:
             pool_ws.append(w)
-            return w
+        return w
 
     def give(w):
         with lock:
