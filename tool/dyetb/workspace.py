@@ -387,14 +387,20 @@ class Workspace:
                     out, err = "", ""
         wall = time.perf_counter() - t0
         tests, missing, modules, crashed, collected, shared, failed = {}, [], {}, False, [], {}, {}
+        data = None
         if os.path.exists(res):
-            with open(res) as fh:
-                data = json.load(fh)
+            # a run stopped while writing (an older plugin, a full disk) leaves an unreadable file: no results
+            try:
+                with open(res) as fh:
+                    data = json.load(fh)
+            except ValueError:
+                data = None
+            os.unlink(res)
+        if data is not None:
             tests, missing, modules = data["tests"], data["missing"], data.get("modules", {})
             collected = data.get("collected", [])
             shared = data.get("shared") or {}
             failed = data.get("collect_failed") or {}
-            os.unlink(res)
         else:
             crashed = not timed_out
         tail = ((out or "")[-1500:] + "\n" + (err or "")[-1500:]).strip()

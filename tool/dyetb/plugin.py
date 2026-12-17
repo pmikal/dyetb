@@ -279,8 +279,11 @@ def pytest_sessionfinish(session, exitstatus):
            "collect_failed": _STATE["failed"],
            "modules": {n: getattr(m, "__file__", None) for n, m in list(sys.modules.items())
                        if getattr(m, "__file__", None)}}
-    with open(path, "w") as fh:
+    # written under another name, then renamed: a run killed at its time limit leaves the whole file or none
+    tmp = path + ".part"
+    with open(tmp, "w") as fh:
         json.dump(out, fh)
+    os.replace(tmp, path)
 
 
 def _shared_users():
