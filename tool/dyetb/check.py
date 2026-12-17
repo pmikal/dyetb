@@ -1005,6 +1005,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         _not_judged_uncollected(report, graph if not full else None, changes, breaks, files_report)
         _not_judged_deferred(report, graph if not full else None, changes, breaks, files_report)
         _not_judged_map(report, graph if not full else None, changes, breaks, files_report)
+        _not_certain_dynamic(report, graph if not full else None, changes, breaks, cmap)
         for x in breaks:
             if x["status"] == "only set-aside tests":
                 files_report[x["file"]]["reached"].remove(x["line"]) if x["line"] in files_report[x["file"]]["reached"] else None
@@ -2172,6 +2173,42 @@ def _not_judged_map(report, graph, changes, breaks, files_report):
         x["unmapped_test_files"] = n
 
 
+def _not_certain_dynamic(report, graph, changes, breaks, cmap):
+    """Imports by a name dyetb cannot read from the source (imports.ImportGraph.dynamic) that could load a
+    changed file are named in the report (dynamic_imports). A break no test noticed in such a file is "not
+    certain" when a test file that imports the module making the call (or is it) has no map in this check:
+    it may load the code in a way the import graph does not show, and its tests were not run against it."""
+    if graph is None or not getattr(graph, "dynamic", None):
+        return
+    mapped = {n.split("::", 1)[0] for n in cmap.clean}
+    tests = {f for f in graph.files if gitdiff.is_test_path(f) and os.path.basename(f) != "conftest.py"}
+    per_file = {}
+    for rel in changes:
+        hits = []
+        for d in graph.dynamic_reaching(rel):
+            reach = graph._with_conftest(graph._closure({d["file"]}), tests)
+            hits.append({"file": d["file"], "line": d["line"], "prefix": d["prefix"],
+                         "test_files": len(reach), "test_files_not_mapped": len(reach - mapped)})
+        if hits:
+            per_file[rel] = hits
+    if not per_file:
+        return
+    report["dynamic_imports"] = {"files": per_file}
+    for x in breaks:
+        if x["status"] not in ("survived", "unstable") or x["file"] not in per_file:
+            continue
+        sites = [d for d in per_file[x["file"]] if d["test_files_not_mapped"]]
+        if not sites:
+            continue
+        n = max(d["test_files_not_mapped"] for d in sites)
+        mine = ("an import by a name dyetb cannot read from the source could load this code (%s), from %s not "
+                "mapped in this check" % (", ".join("%s:%d" % (d["file"], d["line"]) for d in sites[:3]),
+                                          n_(n, "test file")))
+        ca = x.get("checked_against") or ""
+        x["checked_against"] = (ca + "; " if ca else "") + mine
+        x["dynamic_import"] = ["%s:%d" % (d["file"], d["line"]) for d in sites]
+
+
 def _not_judged_by(graph, changes, breaks, files_report, left, key, status):
     """Lines of a changed file that a test file in `left` imports, which no other test noticed: survived
     breaks get `status`, and lines no test ran move to files_report[rel][key]."""
@@ -2414,6 +2451,14 @@ def _print_report(r, out):
     if cnt.get("not_judged_map"):
         p("  %s not judged: map incomplete, a test file that imports %s was not mapped in time (listed below)"
           % (n_(cnt["not_judged_map"], "line is", "lines are"), "it" if cnt["not_judged_map"] == 1 else "them"))
+    dyn = (r.get("dynamic_imports") or {}).get("files") or {}
+    if dyn:
+        sites = sorted({(d["file"], d["line"], d["prefix"]) for v in dyn.values() for d in v})
+        p("  Imports by a name dyetb cannot read from the source could load %s: %s. A finding there is not certain "
+          "while a test file that makes such an import is not mapped." % (
+              n_(len(dyn), "changed file"), ", ".join("%s:%d (%s)" % (f, ln, "any module" if not pre else "modules "
+                                                                       "under %s" % pre.rstrip(".")) for f, ln, pre in sites[:5])
+              + (" and %d more" % (len(sites) - 5) if len(sites) > 5 else "")))
     if cnt.get("not_judged_unreliable"):
         p("  %s run by tests but not judged: a test that runs %s is unreliable (listed below)"
           % (n_(cnt["not_judged_unreliable"], "line is", "lines are"), "it" if cnt["not_judged_unreliable"] == 1 else "them"))

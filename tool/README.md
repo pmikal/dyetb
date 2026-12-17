@@ -27,6 +27,7 @@ dyetb mark ID not-useful [--reason TEXT]
        - test files that import the module directly or through other modules;
        - test files that import no project module at all (they may reach it through `importlib` or a plugin);
        - tests that existing coverage shows running the line.
+     - **Imports by name count when dyetb can read the name.** `importlib.import_module` and `__import__` with a string, a loop over a list or tuple of strings (a package `__init__.py` that imports its modules from a list), a module-level name bound to one, or a `pytest.mark.parametrize` list, joined with an f-string or `+`, count as importing each module named. An import by a name dyetb cannot read (one built from configuration, say) is named in the report with its file and line (`dynamic_imports` in the JSON). A finding in a file such an import could load is "not certain" while a test file that makes that import was not mapped in the check.
      - The wider set is tried in this order: test files named after a changed module (`test_totals.py` for `totals.py`), then by import distance.
      - If the budget ends before that check is done, the finding says "checked against the tests in N of M test files".
      - Every report gives the counts before and after the wider check. The difference is how much the narrow pass alone would have got wrong.
