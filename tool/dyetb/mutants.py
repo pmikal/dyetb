@@ -387,19 +387,32 @@ class FileModel:
     def _stmt_at(self, line):
         """The first line of the innermost statement covering `line` (coverage reports
         multi-line statements on their first line). For compound statements only the
-        header counts."""
-        best = None
+        header counts. Looked up in an index of the whole module, built once (_stmt_index)."""
+        idx = self.__dict__.get("_stmt_idx")
+        if idx is None:
+            idx = self._stmt_idx = self._stmt_index()
+        return idx.get(line)
+
+    def _stmt_index(self):
+        """{line: innermost statement} in one pass over the tree. A statement can be the answer for
+        the lines from its first line to its last; for a compound statement or a definition, only up to
+        the line before its body. Of the statements that can, the one starting last wins, and on the
+        same first line the later one in ast.walk order (as one walk per line would choose)."""
+        idx = {}
+        heads = COMPOUND + (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
         for n in ast.walk(self.tree):
-            if isinstance(n, ast.stmt) and n.lineno <= line <= n.end_lineno:
-                if isinstance(n, COMPOUND + (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    body = getattr(n, "body", None) or []
-                    if body and line >= body[0].lineno:
-                        continue
-                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.decorator_list:
-                        pass
-                if best is None or n.lineno >= best.lineno:
-                    best = n
-        return best
+            if not isinstance(n, ast.stmt):
+                continue
+            hi = n.end_lineno
+            if isinstance(n, heads):
+                body = getattr(n, "body", None) or []
+                if body:
+                    hi = min(hi, body[0].lineno - 1)
+            for ln in range(n.lineno, hi + 1):
+                cur = idx.get(ln)
+                if cur is None or n.lineno >= cur.lineno:
+                    idx[ln] = n
+        return idx
 
 
 # ---- Vera-Perez et al. extreme transformations: "code that only looks tested" (audit line 2) ------
