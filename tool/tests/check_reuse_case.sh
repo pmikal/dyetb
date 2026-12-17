@@ -34,4 +34,9 @@ $W --json "$O/w4.json" > "$O/w4.txt" 2>&1
 # 5. a check: a changed module, in the text and the JSON
 sed -i 's/return x + x/return x + x  # gamma/' app/gamma.py; git commit -qam gamma
 python -m dyetb check --base HEAD~1 --quiet --cache-dir /tmp/ru-cache --json "$O/c5.json" > "$O/c5.txt" 2>&1
+# 6. the test file (its key) and a module it depends on change in one commit: only the key's file is named
+$W --json "$O/w5.json" > "$O/w5.txt" 2>&1
+printf '\n\ndef test_more():\n    assert name_alpha() == "alpha"\n' >> tests/test_alpha.py
+sed -i 's/return x + x/return x + x  # alpha/' app/alpha.py; git commit -qam alpha
+$W --json "$O/w6.json" > "$O/w6.txt" 2>&1
 python /h/check_reuse_case.py "$O"

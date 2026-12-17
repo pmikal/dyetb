@@ -298,7 +298,7 @@ class XCache:
     def _why_not_reused(self, test_file, e):
         """Why a test file's map entry is not reused: {"reason", "files"}. Reasons:
         changed: a file it depends on changed or was deleted (files: those);
-        key: the test file, a conftest.py over it or a config file changed (files: those, and changed dependencies);
+        key: the test file, a conftest.py over it or a config file changed (files: those);
         entry missing: the name record points to an entry no longer in the cache;
         environment: an entry is stored only under another Python or other installed packages;
         new test file: not in the repo at the cache's last warm-up;
@@ -315,7 +315,8 @@ class XCache:
                 return {"reason": "entry missing", "files": [test_file]}
             kp = sorted(r for r, h in (old.get("key_parts") or {}).items() if self.sha(r) != h)
             dp = sorted(r for r, h in old.get("deps", {}).items() if self.sha(r) != h)
-            return {"reason": "key" if kp else "changed", "files": kp + [r for r in dp if r not in kp]}
+            # a changed key drops the entry whatever else changed: only the key's files caused it
+            return {"reason": "key", "files": kp} if kp else {"reason": "changed", "files": dp}
         xc_dir = os.path.dirname(self.dir)
         try:
             others = [d for d in os.listdir(xc_dir) if os.path.join(xc_dir, d) != self.dir]

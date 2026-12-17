@@ -31,7 +31,7 @@ def by(n):
     return {r: b["entries"] for r, b in (inv(n).get("by_reason") or {}).items()}
 
 
-for n in ("w0", "w1", "w2", "w3", "w4", "c5"):
+for n in ("w0", "w1", "w2", "w3", "w4", "c5", "w6"):
     i = inv(n)
     nr = i.get("not_reused_files") or {}
     ok(i.get("looked_up") and i["looked_up"] == i["reused"] + sum(by(n).values()) == i["reused"] + len(nr)
@@ -51,5 +51,11 @@ ok(by("w3") == {"entry missing": 1} and "tests/test_beta.py" in text("w3"), "a n
 ok(by("w4") == {"environment": 4} and "4 stored only with another Python or other installed packages" in text("w4"),
    "entries stored only with another environment (%s)" % by("w4"))
 ok(by("c5").get("changed") == 1 and "app/gamma.py (1)" in text("c5"), "a check: the changed module named (%s)" % by("c5"))
+b6 = inv("w6")["by_reason"].get("key", {})
+c6 = inv("w6")["by_reason"].get("changed", {})
+ok(by("w6") == {"key": 1, "changed": 1} and [t["file"] for t in b6.get("top") or []] == ["tests/test_alpha.py"]
+   and [t["file"] for t in c6.get("top") or []] == ["app/alpha.py"],
+   "test file and its module changed: the key reason names only the test file, the module is named for the other "
+   "test file that imports it (%s; %s)" % (b6.get("top"), c6.get("top")))
 print("REUSE CASE %s" % ("PASS" if not fails else "FAIL"))
 sys.exit(1 if fails else 0)
