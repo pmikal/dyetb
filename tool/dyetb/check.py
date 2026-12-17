@@ -17,7 +17,7 @@ import re
 import sys
 import time
 
-from . import FOOTER, __version__, engine, gitdiff, marks
+from . import FOOTER, __version__, budget, engine, gitdiff, marks
 from .engine import CAUGHT, NOT_TRIED, UNRELIABLE, judge  # noqa: F401  (re-exported for keep and the cross-check)
 from .covmap import read_lines
 from .filter_rules import Filter
@@ -169,7 +169,18 @@ def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progre
         # a test that passed every screening run on an earlier commit, with its own
         # file, conftest files and configuration unchanged, is not screened again here (the
         # survivor guard in run_check screens it again if a "no test noticed" rests on it)
-        cached = {t for t in judges if xc.screened_ok(t)}
+        cached = set()
+        try:
+            for i, t in enumerate(judges):
+                if i % 500 == 0:
+                    budget.check(deadline, "screening: looking up earlier screening results")
+                if xc.screened_ok(t):
+                    cached.add(t)
+        except budget.BudgetEnded as e:
+            # incomplete, as when a screening run is cut: every caller handles that (also after breaking started)
+            if cache is not None:
+                cache.budget_ended_in = e.phase
+            return False, aside_cov, first
         getattr(cache, "from_xc", set()).update(cached)
         judges = [t for t in judges if t not in cached]
     else:
@@ -274,21 +285,26 @@ def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progre
                 for t in ts:
                     if t in set_aside:
                         aside_cov.setdefault(rel, {}).setdefault(ln, set()).add(t)
+        empty = frozenset()
         for rel, per in lines.items():
+            ag, fx = again.get(rel, {}), (fixed or {}).get(rel, {})
             for ln in list(per):
-                keep = {t for t in per[ln] if t not in jset or t in again.get(rel, {}).get(ln, set())
-                        or t in (fixed or {}).get(rel, {}).get(ln, ())}
-                if keep:
-                    per[ln] = keep
-                else:
-                    del per[ln]
+                # a judge that did not run the line in this run is dropped, unless the import graph credits it
+                drop = (per[ln] & jset) - ag.get(ln, empty) - fx.get(ln, empty)
+                if drop:
+                    keep = per[ln] - drop
+                    if keep:
+                        per[ln] = keep
+                    else:
+                        del per[ln]
     return True, aside_cov, first
 
 
-def _stmt_lines(models, changes):
+def _stmt_lines(models, changes, deadline=None):
     """{rel: {first line of statement}} for the changed lines with code (no declarations)."""
     out = {}
     for rel, lines in changes.items():
+        budget.check(deadline, "finding the statements of the changed lines")
         m = models[rel]
         for ln in lines:
             node = m.stmt_at(ln)
@@ -356,6 +372,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
 
     models, parse_errors = {}, []
     for rel in list(changes):
+        if time.perf_counter() >= deadline:
+            return _ended_early(report, "reading the changed files", t_start, json_path, out, warm)
         try:
             with open(os.path.join(root, rel), encoding="utf-8") as fh:
                 models[rel] = FileModel(rel, fh.read(), filt)
@@ -385,7 +403,10 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         return NOTHING_JUDGED
 
     # when no changed line can be broken, say so before building anything
-    plan = _static_plan(models, changes)
+    try:
+        plan = _static_plan(models, changes, deadline)
+    except budget.BudgetEnded as e:
+        return _ended_early(report, e.phase, t_start, json_path, out, warm)
     if plan is not None:
         files = {rel: {"changed": n, "executable": 0, "reached": [], "unreached": [], "import_only": [],
                        "only_failing_tests": []} for rel, n in no_code.items()}
@@ -517,8 +538,10 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         tm["state_key_s"] = round(time.perf_counter() - t_mark, 2)
         t_g = time.perf_counter()
         from .imports import SpecStore
+        budget.check(deadline, "copying the repo")
         graph = ImportGraph(ws.root, import_dirs,
-                            store=SpecStore(os.path.join(os.path.dirname(cache.dir), "imports.json")) if cache.dir else None)
+                            store=SpecStore(os.path.join(os.path.dirname(cache.dir), "imports.json")) if cache.dir else None,
+                            deadline=deadline)
         cache.xc.graph = graph
         tm["import_graph_s"] = round(time.perf_counter() - t_g, 2)
         report["import_graph"] = {"files": len(graph.files), "parsed": graph.parsed, "from_cache": graph.reused}
@@ -654,6 +677,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             for ln in est_lines:
                 pg.note(ln)
             pg.estimator = warmest.Measured(pg, counts, got.get("wall"), n_cold, lanes)
+        budget.check(deadline, "choosing tests")
         ext = read_external(coverage_data, ws, list(changes)) if coverage_data else None
         report["selection"] = {"narrow_test_files": None if narrow is None else len(narrow),
                                "wide_test_files": None if wide is None else len(wide),
@@ -743,15 +767,16 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         # that a test runs judge it too
         cmap.graph, cmap.credit = graph, {}
         cmap.map_clock = mclock
-        _credit_importers(cmap.lines, models, graph, cmap.clean, cmap.credit)
+        _credit_importers(cmap.lines, models, graph, cmap.clean, cmap.credit, deadline=deadline)
         report["judges_from_imports"] = sum(len(ts) for per in cmap.credit.values() for ts in per.values())
 
         # ---- screening: only the tests that reach changed lines ---------------
         t_mark = time.perf_counter()
         pg.phase("screening for flaky tests")
-        stmt = _stmt_lines(models, changes)
+        stmt = _stmt_lines(models, changes, deadline)
         judges = set()
         for rel, sls in stmt.items():
+            budget.check(deadline, "choosing the tests to screen")
             for sl in sls:
                 judges |= set(cmap.tests_for(rel, sl))
         if suite is not None:
@@ -806,14 +831,18 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             pg.end("screening for flaky tests", "%d of %d runs done for %d tests%s" % (
                 wst["screening"].get("runs_done", 0), SCREEN_RUNS, wst["screening"].get("to_screen", 0),
                 "" if ok else " (the budget ended)"))
+        if not ok and getattr(cache, "budget_ended_in", None):
+            report["budget_ended_in"] = cache.budget_ended_in
         if not ok and warm:
             si = wst["screening"]
             done_here = si.get("runs_done", 0) - si.get("runs_from_cache", 0)
             per_run = tm["screening_s"] / done_here if done_here else None
             return finish(3, warm_end(False, 0.0, 0, per_run if per_run else
-                                      (sum(cmap.clean.get(t, {}).get("duration", 0.0) for t in screen) + cmap.startup)))
+                                      (sum(cmap.clean.get(t, {}).get("duration", 0.0) for t in screen) + cmap.startup))
+                          + ("\n  It stopped during %s." % report["budget_ended_in"] if report.get("budget_ended_in") else ""))
         if not ok:
-            return finish(3, _setup_unfinished(report, "flaky-test screening", "%d tests to screen" % len(screen)))
+            return finish(3, _setup_unfinished(report, report.get("budget_ended_in") or "flaky-test screening",
+                                               "%d tests to screen" % len(screen)))
         if warm:     # the cache is filled; nothing is broken, so nothing is judged
             n_files = wst["map"]["test_files"] or 0
             full = wst["map"]["mapped"] >= n_files
@@ -852,6 +881,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
 
         files_report, todo, filtered = {}, [], {}
         for rel, lines in changes.items():
+            budget.check(deadline, "choosing the breaks")
             m = models[rel]
             seen = set()   # a statement spanning several changed lines is counted once in the lists
             covered = cmap.covered_lines(rel)
@@ -1051,6 +1081,12 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             print(note, file=out)
         _write_json(json_path, report)
         return code
+    except budget.BudgetEnded as e:     # a phase found the budget ended (budget.py)
+        report["budget_ended_in"] = e.phase
+        pg.note("the budget ended during %s" % e.phase)
+        if warm:
+            return finish(3, warm_end(False) + "\n  It stopped during %s." % e.phase)
+        return finish(3, _setup_unfinished(report, e.phase, "the budget ended during this phase"))
     except Exception as e:     # an internal error keeps the logs and says where
         note_crash(ws, e)
         raise
@@ -1081,6 +1117,18 @@ def _ids_mismatch(stray):
             "  pytest's rootdir is probably a subfolder with its own pytest configuration.\n"
             "  Fix: run dyetb on that folder (for example `dyetb check <subfolder>`), or add a pytest\n"
             "  configuration at the top of the repo." % stray[0])
+
+
+def _ended_early(report, phase, t_start, json_path, out, warm):
+    """The budget ended before the repo was copied (reading the changed files): exit 3, naming the phase."""
+    report.update({"exit": 3, "budget_ended_in": phase, "setup_unfinished": {"phase": phase, "detail": "the budget ended"},
+                   "timing": {"total_s": round(time.perf_counter() - t_start, 2)}})
+    print("dyetb %s: the %.0f s budget ended during %s, before any test ran.\n"
+          "  Give more time with --budget. No break was tried; this is not a check." % (
+              "warm" if warm else "check", report["budget_s"], phase), file=out)
+    print("\n" + FOOTER, file=out)
+    _write_json(json_path, report)
+    return 3
 
 
 def _setup_unfinished(report, what, detail):
@@ -1793,7 +1841,7 @@ def n_(n, one, many=None):
     return "%d %s" % (n, one if n == 1 else (many or one + "s"))
 
 
-def _credit_importers(lines, models, graph, clean, credit, also=None):
+def _credit_importers(lines, models, graph, clean, credit, also=None, deadline=None):
     """Where a test runs a line outside every function (in `lines`, or in
     `also`, the map already used for judging), every test in `clean` from a file whose import at
     collection runs that line (graph.top_importers) judges it too. Lines no test runs stay
@@ -1801,6 +1849,7 @@ def _credit_importers(lines, models, graph, clean, credit, also=None):
     if graph is None:
         return
     for rel, m in models.items():
+        budget.check(deadline, "crediting the lines that run at import")
         cand = set(lines.get(rel) or {}) | set((also or {}).get(rel) or {})
         users = None
         for ln in sorted(cand):
@@ -1825,12 +1874,13 @@ def _inside_function(m, node):
     return False
 
 
-def _static_plan(models, changes):
+def _static_plan(models, changes, deadline=None):
     """None if some changed line could be broken. Otherwise, per file, why no line
     can be: filtered by a rule, nothing an operator applies to, or outside every function (it runs
     when the module is imported; dyetb breaks no such line). Decided without running anything."""
     plan = {}
     for rel, lines in changes.items():
+        budget.check(deadline, "looking for a changed line that can be broken")
         m = models[rel]
         fr = {"executable": 0, "reached": [], "unreached": [], "import_only": [], "only_failing_tests": []}
         seen = set()
