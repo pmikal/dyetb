@@ -97,20 +97,33 @@ def _cache_line_(cs):
 
 
 def _invalid_line(report):
-    """When stored map entries were found no longer valid: how many of those looked up, and the files whose change caused
-    it, with the number of entries each invalidated (xcache.XCache.invalidation)."""
+    """How many of the map entries this run looked up were reused, and for every one that was not, the reason and the
+    files that caused it, with the number of entries each (xcache.XCache.invalidation). Said whenever an entry was
+    looked up, so no reason is left out."""
     inv = report.get("cache_invalidated") or {}
-    if not inv.get("entries"):
+    n = inv.get("looked_up")
+    if not n:
         return None
-    top = inv.get("top") or []
-    more = inv.get("files_changed", 0) - len(top)
-    n, of = inv["entries"], inv.get("stored", inv["entries"])
-    return ("Cache: %d of %d stored map entries %s no longer valid and %s discarded (%d%% still valid); the files "
-            "whose change caused it (entries each): %s%s." % (n, of, "was" if n == 1 else "were", "was" if n == 1 else "were",
-                                                              int(100 * (of - n) / max(1, of)),
-                                                              ", ".join("%s%s (%d)" % (t["file"], " (deleted)" if t.get("deleted") else "", t["entries"])
-                                                                        for t in top),
-                                                              " and %d more" % more if more > 0 else ""))
+    ok_ = inv.get("reused", 0)
+    head = "Cache: %d of %d map entries looked up were reused (%d%%)." % (ok_, n, int(100 * ok_ / n))
+    if ok_ == n:
+        return head
+    parts = []
+    order = ("changed", "key", "new test file", "never mapped", "environment", "entry missing")
+    by = inv.get("by_reason") or {}
+    for r in sorted(by, key=lambda r: (order.index(r) if r in order else 99, r)):
+        b = by[r]
+        top = b.get("top") or []
+        more = b.get("files", 0) - len(top)
+        if r not in ("changed", "key"):        # the test files themselves
+            names = ": %s" % ", ".join(t["file"] for t in top[:5]) + (" and %d more" % (b["entries"] - 5) if b["entries"] > 5 else "")
+        elif top:
+            names = ": %s%s" % (", ".join("%s%s (%d)" % (t["file"], " (deleted)" if t.get("deleted") else "", t["entries"])
+                                          for t in top), " and %d more" % more if more > 0 else "")
+        else:
+            names = ""
+        parts.append("%d %s%s" % (b["entries"], b.get("label", r), names))
+    return head + " Not reused (%d), by reason (files that caused it, entries each): %s." % (n - ok_, "; ".join(parts))
 
 
 def _cache_first_line(report):
@@ -543,6 +556,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                             store=SpecStore(os.path.join(os.path.dirname(cache.dir), "imports.json")) if cache.dir else None,
                             deadline=deadline)
         cache.xc.graph = graph
+        cache.xc.src_root = root
         tm["import_graph_s"] = round(time.perf_counter() - t_g, 2)
         report["import_graph"] = {"files": len(graph.files), "parsed": graph.parsed, "from_cache": graph.reused}
         if full:

@@ -33,11 +33,11 @@ def top(n):
 
 ok("cache_invalidated" in load("w0") and inv("w0").get("entries") == 0,
    "first warm-up: nothing to discard, and the JSON says so (%s)" % inv("w0"))
-ok("no longer valid" not in text("w0"), "first warm-up: no invalidation line")
+ok("changed or was deleted" not in text("w0"), "first warm-up: no entry counted as no longer valid")
 ok(inv("w1").get("entries") == 1 and top("w1") == [("app/beta.py", 1)],
    "a changed module: 1 entry, caused by app/beta.py (%s)" % top("w1"))
-ok(inv("w1").get("stored") == 4 and "1 of 4 stored map entries was no longer valid" in text("w1")
-   and "(75% still valid)" in text("w1") and "app/beta.py (1)" in text("w1"),
+ok(inv("w1").get("stored") == 4 and "3 of 4 map entries looked up were reused (75%)" in text("w1")
+   and "1 a file they depend on changed or was deleted: app/beta.py (1)" in text("w1"),
    "the warm-up says it in the text, of the 4 stored entries")
 ok(inv("w2").get("entries") == 4 and top("w2")[:1] == [("app/__init__.py", 4)],
    "the package __init__.py: 4 entries, all caused by it (%s)" % top("w2"))
@@ -53,6 +53,6 @@ ok("and 2 more" in text("w5"), "the text names ten and says 2 more")
 i6 = inv("c6")
 ok(i6.get("entries", 0) >= 1 and ("app/alpha.py", 1) in top("c6"),
    "a check: the entry alpha's change invalidated, in the JSON (%s)" % i6)
-ok("no longer valid" in text("c6") and "app/alpha.py (1)" in text("c6"), "a check: the same in the text")
+ok("map entries looked up were reused" in text("c6") and "app/alpha.py (1)" in text("c6"), "a check: the same in the text")
 print("INVALIDATION CASE %s" % ("PASS" if not fails else "FAIL"))
 sys.exit(1 if fails else 0)

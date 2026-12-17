@@ -167,6 +167,10 @@ class XCache:
         self.map_hits = self.map_misses = self.screen_hits = self.screen_misses = 0
         self.invalid = {}       # test file -> the files whose change made its stored entry invalid (invalidation)
         self.valid = set()      # test files whose stored entry was valid when looked up
+        self.first = {}         # test file -> its first lookup this run: None (reused) or why not ({"reason", "files"})
+        self.src_root = None    # the repo itself (check.py sets it): git says what changed when the cache has no record
+        self.cache_root = cache_root
+        self._since = None
         self.sources = sorted(self._sources()) if self.dir else []
 
     @property
@@ -263,14 +267,17 @@ class XCache:
         e = self._get("map", self.file_key(test_file))
         if e is None or any(self.sha(r) != h for r, h in e.get("deps", {}).items()):
             self.map_misses += 1
-            if test_file not in self.invalid:
-                self.invalid[test_file] = self._why_invalid(test_file, e)
+            if test_file not in self.first:
+                why = self._why_not_reused(test_file, e)
+                self.first[test_file] = why
+                self.invalid[test_file] = why["files"] if why["reason"] in ("changed", "key") else None
             return None
         cs = e.get("collect_sha", {})
         if any(self.sha(r) != cs.get(r) for r in e.get("collect", {})):
             e["collect"] = {r: v for r, v in e["collect"].items() if self.sha(r) == cs.get(r)}
         self.map_hits += 1
         self.valid.add(test_file)
+        self.first.setdefault(test_file, None)
         return e
 
     def put_map(self, test_file, entry):
@@ -288,33 +295,111 @@ class XCache:
             # a conftest.py or a config file changed), it says which file did (invalidation)
             self._put("mapname", self._name_key(test_file), {"key": key})
 
-    def _why_invalid(self, test_file, e):
-        """The files whose change made the stored entry of a test file invalid: changed or deleted
-        files it depends on, or the files its key is made of. None when no entry was stored for it
-        (never mapped, or stored by a dyetb that kept no name record)."""
-        if e is None:
-            last = self._get("mapname", self._name_key(test_file))
-            e = self._get("map", last["key"]) if isinstance(last, dict) and last.get("key") else None
-            if e is None:
-                return None
-            changed = [r for r, h in (e.get("key_parts") or {}).items() if self.sha(r) != h]
-        else:
-            changed = []
-        changed += [r for r, h in e.get("deps", {}).items() if self.sha(r) != h]
-        return sorted(set(changed)) or None
+    def _why_not_reused(self, test_file, e):
+        """Why a test file's map entry is not reused: {"reason", "files"}. Reasons:
+        changed: a file it depends on changed or was deleted (files: those);
+        key: the test file, a conftest.py over it or a config file changed (files: those, and changed dependencies);
+        entry missing: the name record points to an entry no longer in the cache;
+        environment: an entry is stored only under another Python or other installed packages;
+        new test file: not in the repo at the cache's last warm-up;
+        (for these and the next three, files is the test file itself)
+        never mapped: no entry was stored for it (never mapped, deferred, cut by a budget, or none of its tests ran).
+        Without a name record (an entry stored by an older dyetb), git says which of the test file's key files
+        changed since the cache's last warm-up."""
+        if e is not None:
+            return {"reason": "changed", "files": sorted(r for r, h in e.get("deps", {}).items() if self.sha(r) != h)}
+        last = self._get("mapname", self._name_key(test_file))
+        if isinstance(last, dict) and last.get("key"):
+            old = self._get("map", last["key"])
+            if old is None:
+                return {"reason": "entry missing", "files": [test_file]}
+            kp = sorted(r for r, h in (old.get("key_parts") or {}).items() if self.sha(r) != h)
+            dp = sorted(r for r, h in old.get("deps", {}).items() if self.sha(r) != h)
+            return {"reason": "key" if kp else "changed", "files": kp + [r for r in dp if r not in kp]}
+        xc_dir = os.path.dirname(self.dir)
+        try:
+            others = [d for d in os.listdir(xc_dir) if os.path.join(xc_dir, d) != self.dir]
+        except OSError:
+            others = []
+        name = self._name_key(test_file)
+        if any(os.path.exists(os.path.join(xc_dir, d, "mapname", name[:2], name + ".json")) for d in others):
+            return {"reason": "environment", "files": [test_file]}
+        since = self._changed_since()
+        if since is not None:
+            existed, changed = since
+            if test_file not in existed:
+                return {"reason": "new test file", "files": [test_file]}
+            kp = sorted(r for r, _ in self.key_parts(test_file) if r in changed)
+            if kp:
+                return {"reason": "key", "files": kp}
+        return {"reason": "never mapped", "files": [test_file]}
+
+    def _changed_since(self):
+        """(files in the repo at the cache's last warm-up commit, files changed since then), from git; None if
+        not known (no warm-up status with a commit, or no git)."""
+        if self._since is None:
+            self._since = False
+            commit = None
+            from .warmstatus import STATUS_DIR
+            sdir = os.path.join(self.cache_root or "", STATUS_DIR)
+            try:
+                sts = []
+                for f in os.listdir(sdir):
+                    if f.endswith(".json"):
+                        with open(os.path.join(sdir, f)) as fh:
+                            x = json.load(fh)
+                        if isinstance(x, dict) and x.get("commit") and "updated" in x:
+                            sts.append(x)
+                commit = max(sts, key=lambda x: x.get("updated", 0))["commit"] if sts else None
+            except (OSError, ValueError):
+                pass
+            if commit and self.src_root:
+                import subprocess
+
+                def g(*a):
+                    r = subprocess.run(["git", "-C", self.src_root] + list(a), capture_output=True, text=True)
+                    return r.stdout.splitlines() if r.returncode == 0 else None
+                existed, changed = g("ls-tree", "-r", "--name-only", commit), g("diff", "--name-only", commit)
+                if existed is not None and changed is not None:
+                    self._since = (set(existed), set(changed))
+        return self._since or None
+
+    REASONS = {"changed": "a file they depend on changed or was deleted",
+               "key": "the test file, a conftest.py over it or a config file changed",
+               "new test file": "new test files",
+               "never mapped": "never mapped before (no entry stored: never selected, deferred, cut by a budget, or none of its tests ran)",
+               "environment": "stored only with another Python or other installed packages",
+               "entry missing": "their entry is no longer in the cache"}
 
     def invalidation(self, top=10):
-        """How many stored map entries this run found and discarded as no longer valid, of how many
-        stored entries it looked up (`stored`: the valid ones and these), and the files whose change
-        caused it, most entries first (a file counts once for every entry it invalidated)."""
-        bad = {f: why for f, why in self.invalid.items() if why}
+        """Every test file whose map entry this run looked up: how many were reused and, for every one that was
+        not, why and the files that caused it (first lookup in this run; xcache._why_not_reused). `entries`,
+        `stored`, `files_changed` and `top` count, as before, the stored entries found no longer valid."""
+        bad = {f: why["files"] for f, why in self.first.items() if why and why["reason"] in ("changed", "key")}
         count = {}
         for why in bad.values():
             for r in why:
                 count[r] = count.get(r, 0) + 1
         ranked = sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))
-        return {"entries": len(bad), "stored": len(bad) + len(self.valid - set(bad)), "files_changed": len(ranked),
-                "top": [{"file": r, "entries": n, "deleted": self.sha(r) is None} for r, n in ranked[:top]]}
+        reused = sum(1 for w in self.first.values() if w is None)
+        by = {}
+        for f, w in sorted(self.first.items()):
+            if w is None:
+                continue
+            b = by.setdefault(w["reason"], {"entries": 0, "label": self.REASONS.get(w["reason"], w["reason"]), "_n": {}})
+            b["entries"] += 1
+            for r in w["files"]:
+                b["_n"][r] = b["_n"].get(r, 0) + 1
+        for b in by.values():
+            rk = sorted(b.pop("_n").items(), key=lambda kv: (-kv[1], kv[0]))
+            b["top"] = [{"file": r, "entries": n, "deleted": self.sha(r) is None} for r, n in rk[:top]]
+            b["files"] = len(rk)
+        # stored: the entries found at the first lookup (reused, or no longer valid); not those this run stored itself
+        return {"entries": len(bad), "stored": len(bad) + reused, "files_changed": len(ranked),
+                "top": [{"file": r, "entries": n, "deleted": self.sha(r) is None} for r, n in ranked[:top]],
+                "looked_up": len(self.first), "reused": reused, "not_reused": len(self.first) - reused,
+                "by_reason": by,
+                "not_reused_files": {f: w for f, w in sorted(self.first.items()) if w is not None}}
 
     def get_imp(self, rel):
         if not self.on or self.sha(rel) is None:
