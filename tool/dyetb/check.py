@@ -546,6 +546,11 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         # the cross-commit cache rides on the per-commit one (off with --no-cache)
         cache.xc = XCache(cache_dir or os.path.join(root, ".dyetb", "cache"), ws.root, enabled=use_cache and not full and cross_commit)
         cache.from_xc = set()
+        if cache.xc.on:
+            report["cache_key"] = {"pyproject": cache.xc.key_mode, "why": cache.xc.key_mode_why}
+            if cache.xc.key_mode != "narrow":
+                pg.note("cache key: pyproject.toml counts whole, [project] metadata and dependency lists included (%s)"
+                        % cache.xc.key_mode_why)
         import_dirs = sorted({("" if os.path.relpath(p, ws.root) == "." else os.path.relpath(p, ws.root).replace(os.sep, "/"))
                               for p in ws.import_roots})
         tm["state_key_s"] = round(time.perf_counter() - t_mark, 2)

@@ -22,7 +22,7 @@ $W --json "$O/w1.json" > "$O/w1.txt" 2>&1
 printf '# the app package\n' > app/__init__.py; git commit -qam "init"
 $W --json "$O/w2.json" > "$O/w2.txt" 2>&1
 # 3. a config file: part of every entry's key
-printf '# config\n' >> pyproject.toml; git commit -qam "config"
+printf 'markers = ["slow"]\n' >> pyproject.toml; git commit -qam "config"   # a pytest setting: a comment no longer counts (narrow key)
 $W --json "$O/w3.json" > "$O/w3.txt" 2>&1
 # 4. a test file itself
 printf '\n\ndef test_gamma_again():\n    assert name_gamma() == "gamma"\n' >> tests/test_gamma.py; git commit -qam "test_gamma"

@@ -78,6 +78,53 @@ def _dist_lines():
         return []
 
 
+# pyproject.toml's part of an entry's key leaves these out (the narrow key): [project] metadata and dependency
+# lists, and [dependency-groups]. What they change at test time is the installed packages, and the environment
+# key (env_key: Python and every installed distribution) covers those once the job installs them before dyetb
+# runs. Everything else stays in the key: the [tool.*] tables pytest and its plugins read, entry points,
+# scripts, the build system.
+NARROW_DROP = ("name", "version", "description", "readme", "requires-python", "license", "license-files",
+               "authors", "maintainers", "keywords", "classifiers", "urls", "dependencies", "optional-dependencies")
+
+
+def narrow_pyproject(raw):
+    """The narrow key's hash of a pyproject.toml's content ("n" + 19 hex digits), or None if it cannot be
+    read as TOML (the key then uses the file's own hash)."""
+    try:
+        import tomllib
+        d = tomllib.loads(raw.decode("utf-8"))
+    except Exception:  # noqa: BLE001  (no tomllib before Python 3.11, or not valid TOML)
+        return None
+    d = dict(d)
+    proj = {k: v for k, v in (d.get("project") or {}).items() if k not in NARROW_DROP}
+    d.pop("project", None)
+    d.pop("dependency-groups", None)
+    if proj:
+        d["project"] = proj
+    return "n" + hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:19]
+
+
+def key_mode(root):
+    """("narrow", None) when pyproject.toml's key can leave out the [project] metadata and dependency lists:
+    the installed packages can be listed (the environment key fingerprints them) and every test root runs
+    pytest in dyetb's own interpreter (the environment those packages are in). Else ("file", why): the old
+    key, the file's own content."""
+    if not packages():
+        return "file", "the installed packages could not be listed"
+    try:
+        import tomllib  # noqa: F401
+    except ImportError:
+        return "file", "this Python has no tomllib"
+    try:
+        from .config import load
+        cfg = load(root)
+    except Exception:  # noqa: BLE001
+        return "file", "the dyetb configuration could not be read"
+    if any(not r.in_process for r in (cfg.roots or ())):
+        return "file", "a test root runs pytest with its own command, outside the environment dyetb fingerprints"
+    return "narrow", None
+
+
 def key_prefix():
     return "dyetb %s/%d|py %s|" % (KEY_SEED, CACHE_FORMAT, sys.version)
 
@@ -171,6 +218,8 @@ class XCache:
         self.src_root = None    # the repo itself (check.py sets it): git says what changed when the cache has no record
         self.cache_root = cache_root
         self._since = None
+        self.key_mode, self.key_mode_why = key_mode(ws_root) if self.dir else ("file", None)
+        self._ksha = {}
         self.sources = sorted(self._sources()) if self.dir else []
 
     @property
@@ -195,7 +244,21 @@ class XCache:
                 self._sha[rel] = None
         return self._sha[rel]
 
-    def key_parts(self, test_file):
+    def key_sha(self, rel):
+        """A key file's hash: its content, except pyproject.toml under the narrow key (narrow_pyproject)."""
+        if rel != "pyproject.toml" or self.key_mode != "narrow":
+            return self.sha(rel)
+        if rel not in self._ksha:
+            h = None
+            try:
+                with open(os.path.join(self.root, rel), "rb") as fh:
+                    h = narrow_pyproject(fh.read())
+            except OSError:
+                pass
+            self._ksha[rel] = h or self.sha(rel)
+        return self._ksha[rel]
+
+    def key_parts(self, test_file, legacy=False):
         """The files a test file's entry is stored under, with their content: the test file, the
         conftest.py files over it, the config files."""
         parts = [(test_file, self.sha(test_file))]
@@ -207,11 +270,12 @@ class XCache:
                 break
             d = os.path.dirname(d)
         parts += [(c, self.sha(c)) for c in sorted(chain)]
-        parts += [(c, self.sha(c)) for c in CONFIG_FILES]
+        parts += [(c, self.sha(c) if legacy else self.key_sha(c)) for c in CONFIG_FILES]
         return parts
 
-    def file_key(self, test_file):
-        parts = self.key_parts(test_file)
+    def file_key(self, test_file, legacy=False):
+        """legacy: the key as dyetb wrote it before the narrow key (pyproject.toml by its whole content)."""
+        parts = self.key_parts(test_file, legacy)
         s = [parts[0][0], parts[0][1] or "-"] + ["%s=%s" % (c, h or "-") for c, h in parts[1:]]
         return hashlib.sha256("|".join(s).encode()).hexdigest()[:24]
 
@@ -265,6 +329,14 @@ class XCache:
         if not self.on:
             return None
         e = self._get("map", self.file_key(test_file))
+        if e is None and self._legacy():
+            # stored under the key before the narrow key: still valid if the same, and moved to the new key
+            e = self._get("map", self.file_key(test_file, legacy=True))
+            if e is not None and not any(self.sha(r) != h for r, h in e.get("deps", {}).items()):
+                e = dict(e)
+                e["key_parts"] = {r: h for r, h in self.key_parts(test_file)}
+                self._put("map", self.file_key(test_file), e)
+                self._put("mapname", self._name_key(test_file), {"key": self.file_key(test_file)})
         if e is None or any(self.sha(r) != h for r, h in e.get("deps", {}).items()):
             self.map_misses += 1
             if test_file not in self.first:
@@ -313,7 +385,8 @@ class XCache:
             old = self._get("map", last["key"])
             if old is None:
                 return {"reason": "entry missing", "files": [test_file]}
-            kp = sorted(r for r, h in (old.get("key_parts") or {}).items() if self.sha(r) != h)
+            kp = sorted(r for r, h in (old.get("key_parts") or {}).items()
+                        if (self.key_sha(r) if str(h).startswith("n") and r == "pyproject.toml" else self.sha(r)) != h)
             dp = sorted(r for r, h in old.get("deps", {}).items() if self.sha(r) != h)
             # a changed key drops the entry whatever else changed: only the key's files caused it
             return {"reason": "key", "files": kp} if kp else {"reason": "changed", "files": dp}
@@ -419,13 +492,20 @@ class XCache:
                 self._put("imp", key, sorted(set(old) | set(lines)))
 
     # ---- screening ------------------------------------------------------------------------
-    def _skey(self, nodeid):
-        return hashlib.sha256((self.file_key(nodeid.split("::", 1)[0]) + "|" + nodeid).encode()).hexdigest()[:24]
+    def _legacy(self):
+        """Whether the key before the narrow key differs from this one (so an entry may be stored under it)."""
+        return self.key_mode == "narrow" and self.key_sha("pyproject.toml") != self.sha("pyproject.toml")
+
+    def _skey(self, nodeid, legacy=False):
+        return hashlib.sha256((self.file_key(nodeid.split("::", 1)[0], legacy) + "|" + nodeid).encode()).hexdigest()[:24]
 
     def screened_ok(self, nodeid):
         if not self.on:
             return False
         ok = self._get("screen", self._skey(nodeid)) is not None
+        if not ok and self._legacy() and self._get("screen", self._skey(nodeid, legacy=True)) is not None:
+            ok = True
+            self._put("screen", self._skey(nodeid), {"passed_every_run": True})
         if ok:
             self.screen_hits += 1
         else:
