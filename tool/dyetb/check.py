@@ -322,7 +322,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     # --map-share: a check maps for at most this share of its budget, then judges with the map it has;
     # lines a test file left unmapped may reach are "not judged: map incomplete" (_not_judged_map)
     map_share = min(1.0, max(0.05, map_share if map_share is not None else MAP_SHARE))
-    map_deadline = deadline if warm else min(deadline, t_start + map_share * budget_s)
+    # the share is time spent mapping (the narrow map and the wider ones together), not a point in time
+    mclock = _MapClock(float("inf") if warm else map_share * budget_s, deadline)
     pg = Progress(t_start, progress_stream, quiet, detail=warm)
     root = os.path.abspath(root)
     cfg = load_config(root)
@@ -675,7 +676,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             if warm:
                 wst["test_files"] = list(wide)
                 wst["map"]["test_files"] = len(wide)
-            cmap, minfo = map_files(ws, wide if warm else narrow, list(changes), deadline if warm else map_deadline, cache, pg)
+            cmap, minfo = mclock.run(map_files, ws, wide if warm else narrow, list(changes), mclock.until(), cache, pg)
         tm["coverage_map_s"] = round(time.perf_counter() - t_mark, 2)
         if warm:
             # mapped: the test files with a stored, valid entry (the count cache-status gives)
@@ -706,7 +707,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                                                % (minfo["files_mapped"], minfo["test_files"])))
         if not minfo["complete"]:
             # judge with the partial map: what the unmapped test files may reach is not judged (_not_judged_map)
-            why = "share" if time.perf_counter() < deadline - 1 else "budget"
+            why = mclock.stopped_by()
             report["map_incomplete"] = {"files": list(minfo["unmapped"]), "mapped": minfo["files_mapped"],
                                         "of": minfo["test_files"], "map_share": map_share, "stopped_by": why}
             pg.note("coverage map: %d of %d test files mapped when the %s ended; judging with the map so far "
@@ -726,7 +727,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         # tests of the files whose import at collection runs a changed line
         # that a test runs judge it too
         cmap.graph, cmap.credit = graph, {}
-        cmap.map_deadline = map_deadline
+        cmap.map_clock = mclock
         _credit_importers(cmap.lines, models, graph, cmap.clean, cmap.credit)
         report["judges_from_imports"] = sum(len(ts) for per in cmap.credit.values() for ts in per.values())
 
@@ -994,6 +995,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         _attach_tasks(report, root, tasks_dir)
         report["cap"] = {"rule": "%d x changed files (TSE §2.3)" % cap_factor, "value": cap, "over_cap_not_shown": over_cap}
         report["budget"] = {"budget_s": budget_s, "used_s": round(time.perf_counter() - t_start, 2),
+                            "map_spent_s": round(mclock.spent, 2), "map_allowance_s": round(mclock.allowance, 2),
                             "breaks_possible": len(todo) + report.get("widening", {}).get("new_breaks", 0),
                             "breaks_tried": len(breaks), "breaks_not_tried": not_tried}
         report["cache"].update({"hits": cache.hits, "misses": cache.misses,
@@ -1106,10 +1108,13 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
     w["extra_test_files"] = len(extra)
     pg.phase("widening", "%d survivors and %d unreached lines, checked against %d more test files"
              % (len(surv_before), n_neg_before, len(extra)))
-    wmap, winfo = map_files(ws, extra, list(changes), getattr(cmap, "map_deadline", deadline), cache, pg, label="wider map")
+    clock = getattr(cmap, "map_clock", None) or _MapClock(float("inf"), deadline)
+    wmap, winfo = clock.run(map_files, ws, extra, list(changes), clock.until(), cache, pg, label="wider map")
     w["map"] = winfo
     w["complete"] = winfo["complete"]
     w["unmapped_files"] = list(winfo.get("unmapped") or [])
+    if w["unmapped_files"]:
+        w["stopped_by"] = clock.stopped_by()
     mapped_files = len(narrow) + winfo["files_mapped"]
     for t, r in wmap.clean.items():
         cmap.clean.setdefault(t, r)
@@ -1227,14 +1232,15 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
         _unreached_budget(files_report)
         pct = _map_pct(mapped_files, len(wide))
         label = "checked against the tests in %d of %d test files that import this code (%d%% of the map); the others " \
-                "were not run before the budget ended" % (mapped_files, len(wide), pct)
+                "were not run before %s" % (mapped_files, len(wide), pct, _wider_end(w))
         w["label"], w["map_percent"] = label, pct
         for x in breaks:
             if x["status"] in ("survived", "unstable"):
                 x["checked_against"], x["map_percent"] = label, pct
     pg.note("widening: survivors %d -> %d, lines no test runs %d -> %d%s"
             % (w["survivors_before"], w["survivors_after"], w["lines_no_test_before"], w["lines_no_test_after"],
-               "" if w["complete"] else " (budget ended: " + w.get("label", "") + ")"))
+               "" if w["complete"] else " (%s ended: %s)" % ("mapping share" if w.get("stopped_by") == "share" else "budget",
+                                                              w.get("label", ""))))
 
 
 def _enclosing_def(m, line):
@@ -1615,12 +1621,14 @@ def _widen_ordered(report, ws, models, changes, cmap, narrow, wide, dist, breaks
             stop_why = "every negative verdict was settled"
             break
         batch = extra[i:i + size]
-        bmap, binfo = map_files(ws, batch, list(changes), getattr(cmap, "map_deadline", deadline), cache, pg,
+        clock = getattr(cmap, "map_clock", None) or _MapClock(float("inf"), deadline)
+        bmap, binfo = clock.run(map_files, ws, batch, list(changes), clock.until(), cache, pg,
                                 label="wider map %d" % (batches + 1), n_batches=1)
         if not binfo["complete"]:
             w["complete"] = False
             w["unmapped_files"] = list(extra[i:])
-            stop_why = "budget"
+            w["stopped_by"] = clock.stopped_by()
+            stop_why = "the mapping share of the budget (--map-share)" if w["stopped_by"] == "share" else "budget"
             break
         i += len(batch)
         size *= 2
@@ -1746,7 +1754,7 @@ def _widen_ordered(report, ws, models, changes, cmap, narrow, wide, dist, breaks
         _unreached_budget(files_report)
         pct = _map_pct(len(narrow) + mapped, len(wide))
         label = "checked against the tests in %d of %d test files that import this code (%d%% of the map); the others " \
-                "were not run before the budget ended" % (len(narrow) + mapped, len(wide), pct)
+                "were not run before %s" % (len(narrow) + mapped, len(wide), pct, _wider_end(w))
         w["label"], w["map_percent"] = label, pct
         for x in breaks:
             if x["status"] in ("survived", "unstable"):
@@ -2002,6 +2010,38 @@ def _not_judged_deferred(report, graph, changes, breaks, files_report):
         report["not_judged_deferred"] = out
 
 
+class _MapClock:
+    """The mapping share of a check's budget (--map-share), counted as time spent mapping: the narrow map
+    and every wider map draw on one allowance, so a long breaking phase does not use up the share."""
+
+    def __init__(self, allowance, deadline):
+        self.allowance, self.deadline, self.spent = allowance, deadline, 0.0
+
+    def until(self):
+        """The deadline for the next map: the end of the budget or of the share left, whichever is first."""
+        return min(self.deadline, time.perf_counter() + max(0.0, self.allowance - self.spent))
+
+    def run(self, fn, *a, **k):
+        t = time.perf_counter()
+        try:
+            return fn(*a, **k)
+        finally:
+            self.spent += time.perf_counter() - t
+
+    def stopped_by(self):
+        """What ended an incomplete map: "share" while budget is left, else "budget"."""
+        return "share" if time.perf_counter() < self.deadline - 1 else "budget"
+
+
+def _wider_end(w):
+    return "the mapping share of the budget ended (--map-share)" if w.get("stopped_by") == "share" else "the budget ended"
+
+
+def _map_stopped_by_share(report):
+    mi, w = report.get("map_incomplete") or {}, report.get("widening") or {}
+    return mi.get("stopped_by") == "share" or w.get("stopped_by") == "share"
+
+
 def _not_judged_map(report, graph, changes, breaks, files_report):
     """Test files the check did not map before its mapping share (--map-share) or its budget ended (the
     narrow map, then the wider one). In a changed file such a test file imports, a line no mapped test
@@ -2037,7 +2077,7 @@ def _not_judged_map(report, graph, changes, breaks, files_report):
     pct = _map_pct(mapped, wide_n)
     label = ("checked against the tests in %d of %d test files that import this code (%d%% of the map); the others "
              "were not run before %s" % (mapped, wide_n, pct, "the mapping share of the budget ended (--map-share)"
-                                         if mi.get("stopped_by") == "share" else "the budget ended"))
+                                         if _map_stopped_by_share(report) else "the budget ended"))
     old = w.get("label")
     for x in breaks:
         if x["status"] not in ("survived", "unstable") or x["file"] not in per_file:
@@ -2340,7 +2380,9 @@ def _print_report(r, out):
         p("  Wider check of every \"no test noticed\" and \"no test runs\": survivors %d -> %d, lines no test runs %d -> %d"
           % (w["survivors_before"], w["survivors_after"], w["lines_no_test_before"], w["lines_no_test_after"]))
         if not w.get("complete"):
-            p("  The budget ended during the wider check: what follows was %s." % w.get("label", "not fully checked"))
+            p("  The %s ended during the wider check: what follows was %s." % (
+                "mapping share of the budget (--map-share)" if w.get("stopped_by") == "share" else "budget",
+                w.get("label", "not fully checked")))
     p("")
     if r["findings"]:
         p("No test noticed these changes:")
@@ -2441,7 +2483,7 @@ def _print_report(r, out):
         nf = njm.get("unmapped_test_files", 0)
         p("Not judged: map incomplete. %s not mapped before %s, so not run, and might" % (
             n_(nf, "test file was", "test files were"), "the mapping share of the budget ended (%d%%, --map-share)"
-            % round(100 * mi["map_share"]) if mi.get("stopped_by") == "share" else "the budget ended"))
+            % round(100 * (r.get("map_share") or mi.get("map_share") or 0)) if _map_stopped_by_share(r) else "the budget ended"))
         p("notice a break here (these lines are not reported as \"no test noticed\" or \"no test runs\"; a warm-up,")
         p("or a larger --budget or --map-share, ends this):")
         for rel in sorted(njm["files"]):

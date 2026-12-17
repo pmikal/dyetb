@@ -2,7 +2,7 @@
 # With a partial map, a finding on a line that unmapped test files may reach is labelled "not
 # certain", with the percent of the map it was checked against. tests/test_core.py imports
 # app/core.py and leaves a break alive; tests/test_service.py reaches it through app/service.py and
-# takes longer than the budget, so widening cannot map it. Runs inside dyetb-tool:1 with the Action
+# takes longer than the mapping share (40% of the budget), so widening cannot map it. Runs inside dyetb-tool:1 with the Action
 # at /action. Usage: check_uncertain_case.sh OUTDIR
 O="$1"; mkdir -p "$O"
 export DYETB_JOBS=1

@@ -18,7 +18,7 @@ txt = open(os.path.join(O, "report.txt")).read()
 cm = open(os.path.join(O, "action", "comment.md")).read()
 f = r.get("findings") or []
 ok(open(os.path.join(O, "exit")).read().strip() == "1" and f, "exit 1 with findings (%d)" % len(f))
-lab = "checked against the tests in 1 of 2 test files that import this code (50% of the map); the others were not run before the budget ended"
+lab = "checked against the tests in 1 of 2 test files that import this code (50% of the map); the others were not run before the mapping share of the budget ended (--map-share)"
 full = lab + "; 1 test file that imports this code was not mapped"
 ok(f and all(x.get("checked_against") == full and x.get("map_percent") == 50 and x.get("unmapped_test_files") == 1
              and x.get("certain") is False for x in f),
