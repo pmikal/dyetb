@@ -41,9 +41,11 @@ inputs:
   mode:
     description: >-
       "check": check the pull request (default). "warm": fill the cache for later checks, mapping and screening
-      every test, with no breaks and no comment (for the warm-up workflow). Warm mode streams its progress
-      to the job log and writes a summary, with the cache status, to the job summary page. A warm-up the
-      budget cuts short saves what it finished; the next one continues from there.
+      every test, with no breaks and no comment (for the warm-up workflow). Warm mode runs in two steps, the
+      coverage map and then the screening, and saves the cache after each, even when a step fails or the job
+      is cancelled. It streams its progress to the job log and writes a summary, with the cache status, to
+      the job summary page. A warm-up the budget cuts short saves what it finished; the next one continues
+      from there.
       "shadow": measure without comments or cache writes. Upload metrics only by default.
     default: check
   sample:
@@ -199,6 +201,29 @@ runs:
         DYETB_OUT: ${{ runner.temp }}/dyetb-out
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: python "${{ github.action_path }}/action/feedback.py" collect
+
+    - name: Run dyetb, warm mode's coverage map
+      if: inputs.mode == 'warm'
+      id: map
+      shell: bash
+      env:
+        DYETB_MODE: warm
+        DYETB_STOP_AFTER: map
+        DYETB_PATH: ${{ inputs.path }}
+        DYETB_BUDGET: ${{ inputs.budget }}
+        DYETB_JOBS: ${{ inputs.jobs }}
+        DYETB_STOP_BEFORE: ${{ inputs.stop-before }}
+        DYETB_OUT: ${{ runner.temp }}/dyetb-out/map
+        PYTEST_ADDOPTS: ${{ inputs.pytest-args }}
+      run: bash "${{ github.action_path }}/action/run.sh"
+
+    # the map is saved before screening starts, so a job cancelled or killed later keeps it
+    - name: Save the dyetb cache after the coverage map
+      if: always() && inputs.mode == 'warm' && inputs.cache == 'true' && hashFiles(format('{0}/.dyetb/cache/**', inputs.path)) != ''
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ inputs.path }}/.dyetb/cache
+        key: ${{ steps.setup.outputs.cache-prefix }}${{ github.run_id }}-${{ github.run_attempt }}-map
 
     - name: Run dyetb
       if: inputs.mode != 'shadow'

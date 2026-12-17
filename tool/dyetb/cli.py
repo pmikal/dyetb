@@ -82,6 +82,9 @@ def main(argv=None):
     w.add_argument("--stop-before", type=parse_stop_before, default=None, metavar="MINUTES",
                    help="stop the work this long before the budget ends, so a cache save after dyetb always has time "
                         "(minutes, or with a unit: 30s, 5m; default: 10%% of the budget)")
+    w.add_argument("--stop-after", choices=["map"], default=None,
+                   help="stop when the coverage map is done, before screening, so the job can save the cache; "
+                        "run dyetb warm again to screen (it reuses the map)")
     w.add_argument("--shard", metavar="K/N",
                    help="map only the K-th of N balanced parts of the test files (one matrix job each); then --merge")
     w.add_argument("--shard-seed", type=int, default=0, metavar="S",
@@ -191,7 +194,7 @@ def _dispatch(a):
             return 2
         return run_check(a.path, budget_s=a.budget, json_path=a.json_path, cache_dir=a.cache_dir, quiet=a.quiet, warm=True,
                          jobs=a.jobs, shard=shard, shard_seed=a.shard_seed, defer=a.defer, defer_slowest=a.defer_slowest,
-                         times_report=a.times_report, stop_before_s=a.stop_before)
+                         times_report=a.times_report, stop_before_s=a.stop_before, stop_after=a.stop_after)
     if a.cmd == "keep":
         from .keep import run_keep
         model = None

@@ -270,6 +270,8 @@ Warm mode reports its progress in the job log as it goes:
 - the coverage map in test files done of the total, at every 5% and at least every 2 minutes;
 - each screening run (run 1, 2 and 3), in tests done of the total.
 
+The Action's warm mode runs in two steps: the coverage map (`dyetb warm --stop-after map`), then the screening (a second `dyetb warm`, which reuses the map). It saves the cache after each step, also when a step fails or the job is cancelled, so a job stopped during screening keeps its whole map. The `budget` input covers both steps: the screening step gets what the map step left.
+
 The step's summary goes to the job log and to the job summary page, with the cache status. When the budget ends first, the summary says what was finished, what remains, and an estimate of the time still needed, labelled as an estimate. The finished parts are saved, and the next warm-up says it is resuming and how much was already done. `dyetb cache-status` shows the same on the command line: how complete the cache is for the current commit (map and screening, as counts and percent) and how old it is.
 
 ### First install
@@ -324,6 +326,10 @@ jobs:
 The state is the line `Cache: ...` in the text report and `cache_state` in the JSON, and the Action's comment and shadow records carry it too. With a cold or partial cache and nothing judged, the first line says so: `dyetb check: cold cache, nothing judged. This is not "no weak tests": ...`. That is what a pull request run sees before the first complete warm-up: it spends its budget building the map and judges nothing.
 
 **Save before the limit.** A warm-up that ends on its budget keeps its progress. Every test file mapped and every screening run finished is in the cache, and the next warm-up continues from there. That only helps if the cache is saved, and the save is a step after dyetb in the same job. So `dyetb warm` stops its work `--stop-before` before the budget ends: by default 10% of the budget, given in minutes (`--stop-before 20`) or with a unit (`--stop-before 90s`). It then exits 3 and says it stopped early so the cache can be saved. Give the job a `timeout-minutes` above the budget plus setup. GitHub-hosted jobs stop at 360 minutes, and a job cancelled at its time limit runs no save step. With the example's 300-minute manual budget, the work stops by 270 minutes. A pytest run the stop cuts short loses only its own batch, at most 20 test files. `dyetb check` has the same option and keeps its small margin by default (2% of the budget, 1 to 30 s).
+
+**Save early.** dyetb writes each map entry to the cache folder as soon as its batch finishes, but a job only hands the cache on in a save or upload step after dyetb. A job killed from outside before that step, by a cancelled run, a runner lost or a hard time limit, loses everything since the last save. Two things keep that loss small:
+- `dyetb warm --stop-after map` stops once the coverage map is done, before screening, and exits 0. Save or upload the cache, then run `dyetb warm` again: it reuses the map and screens. The Action's warm mode and the sharded example below do this. `dyetb cache-status` then shows the map complete and the screening not started.
+- A warm-up resumes from a partial cache. To save at intervals during a long map, run several shorter warm-up steps, each with its own `--budget` and each followed by a save or upload with `if: always()`. Each step continues where the last one stopped, and a kill loses at most the time since the last save.
 
 **Cache compatibility.** A new dyetb version, or another commit of it, reuses an existing cache unless the cache format changed. At start-up, every `dyetb check` and `dyetb warm` says which, in one line:
 - `cache reused: <dir> (cache format 5, the same Python and installed packages)`, naming the dyetb that wrote it when that differs;
@@ -408,13 +414,23 @@ jobs:
       - run: |
           pip install -r requirements.txt        # your project's own install
           pip install ./.dyetb-src/tool
-          dyetb warm --shard ${{ matrix.shard }}/4 --budget 240m --cache-dir .dyetb/cache
+      # the two budgets together (240m) stay inside the job's timeout-minutes
+      - run: dyetb warm --shard ${{ matrix.shard }}/4 --budget 160m --stop-after map --cache-dir .dyetb/cache
+      - if: always()                           # the map is handed on before screening starts, even when the step
+        uses: actions/upload-artifact@v4       # failed or the job was cancelled
+        with:
+          name: dyetb-shard-${{ matrix.shard }}
+          path: .dyetb/cache
+          include-hidden-files: true
+          overwrite: true
+      - run: dyetb warm --shard ${{ matrix.shard }}/4 --budget 80m --cache-dir .dyetb/cache    # screening; reuses the map
       - if: always()                           # a shard stopped by its budget still hands on its progress
         uses: actions/upload-artifact@v4
         with:
           name: dyetb-shard-${{ matrix.shard }}
           path: .dyetb/cache
           include-hidden-files: true
+          overwrite: true
   merge:
     needs: shard
     if: always()
@@ -441,7 +457,14 @@ jobs:
           pip install -r requirements.txt
           pip install ./.dyetb-src/tool
           dyetb warm --merge shards/* --cache-dir .dyetb/cache
-          dyetb warm --budget 90m --cache-dir .dyetb/cache
+          dyetb warm --budget 60m --stop-after map --cache-dir .dyetb/cache
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .dyetb/cache
+          key: dyetb-warm-${{ runner.os }}-py3.12-${{ github.run_id }}-map
+      - run: |
+          dyetb warm --budget 30m --cache-dir .dyetb/cache
           dyetb cache-status --cache-dir .dyetb/cache
       - if: always()
         uses: actions/cache/save@v4
@@ -450,7 +473,7 @@ jobs:
           key: dyetb-warm-${{ runner.os }}-py3.12-${{ github.run_id }}
 ```
 
-Pull request runs restore that cache by its prefix (`dyetb-warm-${{ runner.os }}-py3.12-`). Use the same Python and install in every job.
+Pull request runs restore that cache by its prefix (`dyetb-warm-${{ runner.os }}-py3.12-`), which picks the newest save: the final one, or the map save when the final step did not run. Use the same Python and install in every job.
 
 **Feedback (optional, `feedback: true`).**
 1. Each finding is also posted as a comment on its line, inviting 👍 (useful) or 👎 (not useful).

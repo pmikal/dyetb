@@ -5,6 +5,8 @@
 # could_not_run, crashed, warm. In warm mode, budget means the warm-up was cut short: its finished
 # parts are saved, and the next warm-up continues from there. Warm mode also streams dyetb's progress
 # to the job log and writes the summary, with dyetb cache-status, to the job summary page.
+# DYETB_STOP_AFTER=map (the Action's warm map step): stop when the map is stored, so the cache is
+# saved before screening; the next step's warm-up reuses the map and screens.
 set -u
 OUT="$DYETB_OUT"; mkdir -p "$OUT"
 export TMPDIR="$RUNNER_TEMP/dyetb-tmp"; mkdir -p "$TMPDIR"     # kept logs land here
@@ -13,8 +15,29 @@ echo "dyetb: path=$P mode=$DYETB_MODE budget=$DYETB_BUDGET base=${DYETB_BASE:-<n
 
 args=()
 if [ "$DYETB_MODE" = warm ]; then
-  cmd=(python -m dyetb warm "$P" --budget "$DYETB_BUDGET" --json "$OUT/report.json" --times-report "$OUT/mapping-times.txt")
-  [ -n "${DYETB_STOP_BEFORE:-}" ] && cmd+=(--stop-before "$DYETB_STOP_BEFORE")
+  # The budget covers the map step and the screening step together: the map step notes when it
+  # started, and the screening step gets what is left, keeping the same stop before the end.
+  START_FILE="$RUNNER_TEMP/dyetb-warm-started"
+  BUDGET="$DYETB_BUDGET"; STOP="${DYETB_STOP_BEFORE:-}"
+  if [ -n "${DYETB_STOP_AFTER:-}" ]; then
+    date +%s > "$START_FILE"
+  elif [ -f "$START_FILE" ]; then
+    read -r BUDGET STOP <<EOF2
+$(python - "$DYETB_BUDGET" "${DYETB_STOP_BEFORE:-}" "$(cat "$START_FILE")" <<'PY'
+import sys, time
+from dyetb.cli import parse_duration, parse_stop_before
+budget = parse_duration(sys.argv[1])
+stop = parse_stop_before(sys.argv[2]) if sys.argv[2] else 0.1 * budget
+left = max(30.0, budget - (time.time() - float(sys.argv[3])))
+print("%ds %ds" % (left, stop))
+PY
+)
+EOF2
+    echo "dyetb: screening step: ${BUDGET} of the ${DYETB_BUDGET} budget left after the map step, stopping ${STOP} before its end"
+  fi
+  cmd=(python -m dyetb warm "$P" --budget "$BUDGET" --json "$OUT/report.json" --times-report "$OUT/mapping-times.txt")
+  [ -n "$STOP" ] && cmd+=(--stop-before "$STOP")
+  [ -n "${DYETB_STOP_AFTER:-}" ] && cmd+=(--stop-after "$DYETB_STOP_AFTER")
 else
   # The base. Given: the `base` input. Default on a pull request: the first parent of the merge commit
   # actions/checkout checks out (exact: the base branch as merged), else the event's base sha. The event's
@@ -58,7 +81,7 @@ if [ "$DYETB_MODE" = warm ]; then
   cat "$OUT/cache-status.txt"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     {
-      echo "## dyetb warm-up"
+      if [ -n "${DYETB_STOP_AFTER:-}" ]; then echo "## dyetb warm-up: coverage map"; else echo "## dyetb warm-up"; fi
       echo
       echo '```'
       grep -v '^dyetb cannot tell' "$OUT/report.txt" | sed -e '/^$/d'

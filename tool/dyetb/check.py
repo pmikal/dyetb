@@ -301,10 +301,11 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
               use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
               progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
               tasks_dir=None, suite=None, jobs=0, shard=None, shard_seed=0, defer=None, defer_slowest=0,
-              times_report=None, stop_before_s=None, map_share=None):
+              times_report=None, stop_before_s=None, map_share=None, stop_after=None):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
-    and screen every test that runs it, store both in the cross-commit cache, and stop before any break."""
+    and screen every test that runs it, store both in the cross-commit cache, and stop before any break.
+    stop_after="map" (`dyetb warm --stop-after map`): stop once the map is stored, before screening."""
     if warm:
         all_lines, full, cross_commit, use_cache = True, False, True, True
     shard = shard if warm else None      # (k, n): this warm-up maps the k-th of n balanced parts (warmshard.py)
@@ -456,7 +457,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         ru = (report.get("cache") or {}).get("reuse") or {}
         if ru.get("verdict") == "discarded":
             lines.append("  The stored cache was discarded at start-up: %s." % "; and ".join(ru.get("why") or []))
-        report["warm"] = {k: wst.get(k) for k in ("complete", "map", "screening", "estimate_s", "estimate_basis", "deferred")}
+        report["warm"] = {k: wst.get(k) for k in ("complete", "map", "screening", "estimate_s", "estimate_basis", "deferred",
+                                                   "stopped_after")}
         if cache is not None and cache.dir:
             warmstatus.write_status(os.path.dirname(cache.dir), os.path.basename(cache.dir)
                                     + ("" if shard is None else ".shard-%d-of-%d" % shard), root, wst)
@@ -702,6 +704,19 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         if not minfo["complete"] and warm:
             here = max(minfo.get("files_seen_done", 0), minfo.get("files_mapped", 0)) - minfo.get("from_cache", 0)
             return finish(3, warm_end(False, minfo.get("wall_s", 0.0), here))
+        if warm and stop_after == "map":
+            # --stop-after map: every map entry is in the cache already (written per batch); stopping here lets
+            # the job save the cache before screening, so a job killed later loses only the screening
+            wst["stopped_after"] = "map"
+            end_lines = warm_end(False, ran_out=False)
+            fc = minfo.get("from_cache", 0)
+            return finish(0, "dyetb warm: mapped %d tests in %d test files in %.0fs%s; stopped after the map "
+                             "(--stop-after map), screening not started.\n"
+                             "  Stored in the cache at %s. Save the cache now; run dyetb warm again (without --stop-after) "
+                             "to screen: it reuses this map. No break was tried; this is not a check."
+                          % (len(cmap.clean), wst["map"]["mapped"], time.perf_counter() - t_start,
+                             " (%d of %d test files were already mapped)" % (fc, len(wide)) if fc else "", cache.dir)
+                          + ("\n" + end_lines if end_lines else ""))
         if not minfo["complete"] and (narrow is None or not cmap.clean or not minfo.get("unmapped")):
             return finish(3, _setup_unfinished(report, "the coverage map", "%d of %d test files mapped"
                                                % (minfo["files_mapped"], minfo["test_files"])))
