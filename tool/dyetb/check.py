@@ -797,7 +797,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         for rel, sls in stmt.items():
             budget.check(deadline, "choosing the tests to screen")
             for sl in sls:
-                judges |= set(cmap.tests_for(rel, sl))
+                judges |= cmap.tests_for(rel, sl)
         if suite is not None:
             judges.update(cmap.clean)
         set_aside = {t: "first run (coverage map) on unchanged code: %s" % cmap.clean[t]["outcome"]
@@ -808,7 +808,9 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 for t in ts & set(set_aside):
                     aside_cov.setdefault(rel, {}).setdefault(ln, set()).add(t)
         screen = [] if lazy_screen else sorted(judges)
-        map_lines = {r: {ln: set(ts) for ln, ts in per.items()} for r, per in cmap.lines.items()}
+        # the map run's lines, as they are before screening narrows cmap.lines: screening replaces a line's set
+        # rather than changing it, so a shallow copy keeps them (a deep one doubled the map's memory)
+        map_lines = {r: dict(per) for r, per in cmap.lines.items()}
         stable_exclusions = None
         if suite is not None:
             stable_exclusions = {t: v["outcome"] for t, v in cmap.clean.items()
@@ -1232,7 +1234,8 @@ def _widen(report, ws, models, changes, cmap, narrow, wide, dist, breaks, tests_
     for rel, per in wlines.items():
         dst = cmap.lines.setdefault(rel, {})
         for ln, ts in per.items():
-            dst.setdefault(ln, set()).update(ts)
+            had = dst.get(ln)     # replaced, not changed in place: line sets may be shared (_credit_importers)
+            dst[ln] = set(ts) if had is None else had | ts
 
     # 1. survivors (and breaks not judged for an unreliable test): run again with the new judges only
     for i, x in enumerate(breaks):
@@ -1746,7 +1749,8 @@ def _widen_ordered(report, ws, models, changes, cmap, narrow, wide, dist, breaks
         for rel, per in blines.items():
             dst = cmap.lines.setdefault(rel, {})
             for ln, ts in per.items():
-                dst.setdefault(ln, set()).update(ts)
+                had = dst.get(ln)     # replaced, not changed in place: line sets may be shared (_credit_importers)
+                dst[ln] = set(ts) if had is None else had | ts
         if not ok:
             w["complete"] = False
             stop_why = "budget"
@@ -1865,7 +1869,12 @@ def _credit_importers(lines, models, graph, clean, credit, also=None, deadline=N
     """Where a test runs a line outside every function (in `lines`, or in
     `also`, the map already used for judging), every test in `clean` from a file whose import at
     collection runs that line (graph.top_importers) judges it too. Lines no test runs stay
-    import-only and are not broken. Fills `credit` with what was added."""
+    import-only and are not broken. Fills `credit` with what was added.
+
+    Memory: a module imported by most test files has most tests as users, for each of its lines a test
+    runs. The users are one frozenset per module, shared by its credited lines (in `credit`, and in `lines`
+    where they hold every test the line already had); a line gets a set of its own only when it had tests
+    from elsewhere. The map's line sets are never changed in place (they are replaced), so sharing is safe."""
     if graph is None:
         return
     for rel, m in models.items():
@@ -1878,11 +1887,14 @@ def _credit_importers(lines, models, graph, clean, credit, also=None, deadline=N
                 continue
             if users is None:
                 files = graph.top_importers(rel)
-                users = {t for t in clean if t.split("::", 1)[0] in files}
+                users = frozenset(t for t in clean if t.split("::", 1)[0] in files)
             if not users:
                 break
-            lines.setdefault(rel, {}).setdefault(ln, set()).update(users)
-            credit.setdefault(rel, {}).setdefault(ln, set()).update(users)
+            per = lines.setdefault(rel, {})
+            had = per.get(ln)
+            per[ln] = users if had is None or had <= users else had | users
+            cr = credit.setdefault(rel, {})
+            cr[ln] = users if ln not in cr else cr[ln] | users
 
 
 def _inside_function(m, node):

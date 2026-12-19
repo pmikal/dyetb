@@ -468,7 +468,11 @@ jobs:
           pip install -r requirements.txt
           pip install ./.dyetb-src/tool
           dyetb warm --merge shards/* --cache-dir .dyetb/cache
-          dyetb warm --budget 60m --stop-after map --cache-dir .dyetb/cache
+      - uses: actions/cache/save@v4            # the shards' work, saved before anything else can lose it
+        with:
+          path: .dyetb/cache
+          key: dyetb-warm-${{ runner.os }}-py3.12-${{ github.run_id }}-merged
+      - run: dyetb warm --budget 60m --stop-after map --cache-dir .dyetb/cache
       - if: always()
         uses: actions/cache/save@v4
         with:
@@ -484,7 +488,9 @@ jobs:
           key: dyetb-warm-${{ runner.os }}-py3.12-${{ github.run_id }}
 ```
 
-Pull request runs restore that cache by its prefix (`dyetb-warm-${{ runner.os }}-py3.12-`), which picks the newest save: the final one, or the map save when the final step did not run. Use the same Python and install in every job.
+Pull request runs restore that cache by its prefix (`dyetb-warm-${{ runner.os }}-py3.12-`), which picks the newest save: the final one, else the map save, else the merged one. The merged cache is saved right after the merge, so a later step that fails (a runner out of memory, say) loses none of the shards' work: the next run restores it and goes on from there. Use the same Python and install in every job.
+
+**Runner memory.** A job runs one dyetb process and up to `DYETB_JOBS` pytest processes (default: the CPUs). dyetb's own memory grows with the coverage map: the tests, times the lines each runs. Measured on one repo (526 test files, 6,538 tests, 2 workers), the largest step was the final warm-up after a merge: dyetb 0.6 GB, the whole job 0.85 GB at its peak. The pytest processes were up to 0.4 GB each there, but that part is your test suite's own and varies by repo. As a rule of thumb, allow about 1.5 GB for dyetb per 1,000 test files, plus what one of your test processes needs times `DYETB_JOBS`. A standard 7 GB runner is then enough for a root of about 1,000 test files. With fewer CPUs, set `DYETB_JOBS` lower to trade time for memory. dyetb versions before this one used several times more on the steps that read the whole map (see the release notes).
 
 **Feedback (optional, `feedback: true`).**
 1. Each finding is also posted as a comment on its line, inviting 👍 (useful) or 👎 (not useful).
