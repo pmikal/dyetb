@@ -33,7 +33,7 @@ for c in sh("git", "rev-list", "--no-merges", "HEAD").stdout.split():
     s = [f for f in fs if f.startswith(src) and f.endswith(".py")]
     if s and any("test" in f and f.endswith(".py") and f not in s for f in fs) and len(fs) < 30:
         todo.append((c, s))
-rows = []
+rows, unusable = [], 0
 for c, files in todo[k - 1::m]:
     if len(rows) >= n:
         break
@@ -44,6 +44,12 @@ for c, files in todo[k - 1::m]:
         continue
     dyetb("record", "--out", rec, *suite)
     before = outcomes(rec)
+    if not before:      # the suite does not run at this commit: no evidence either way
+        unusable += 1
+        shutil.rmtree(tmp, ignore_errors=True)
+        if unusable >= 5 and not rows:
+            break
+        continue
     dyetb("merge", rec, "--index", ix)
     for f in files:
         if sh("git", "checkout", "-q", c + "~1", "--", f).returncode:
@@ -80,7 +86,7 @@ for c, files in todo[k - 1::m]:
         json.dump(rows, fh, indent=1)
 red = [r for r in rows if r["failing"] or r["not_run"]]
 med = lambda x: sorted(x)[len(x) // 2] if x else None  # noqa: E731
-print(json.dumps({"repo": os.path.basename(repo), "fixes": len(rows), "that_fail_a_test": len(red), "failing_tests": sum(r["failing"] for r in red),
+print(json.dumps({"repo": os.path.basename(repo), "fixes": len(rows), "suite_did_not_run": unusable, "that_fail_a_test": len(red), "failing_tests": sum(r["failing"] for r in red),
                   **{mo: {"mean_skipped": round(sum(r[mo]["share"] for r in rows) / max(1, len(rows)), 3), "false_green": sum(r[mo]["false_green"] for r in red), "missed_tests": sum(len(r[mo]["missed"]) for r in red),
                           "fixes_with_a_miss": [r["commit"] for r in red if r[mo]["missed"]],
                           "failing_that_are_candidates": sum(r[mo]["failing_that_are_candidates"] for r in red),

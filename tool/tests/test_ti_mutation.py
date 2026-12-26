@@ -364,7 +364,8 @@ def test_verify_says_detected_by_proposed(shop):
     assert json.load(open(os.path.join(r.d, ".dyetb/v.json")))["results"][0]["class"] == "survived_subset"
 
 
-def test_order_takes_functions_in_turn_and_settings_last():
+def test_order_takes_functions_in_turn_and_settings_last(monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOL))
     from dyetb.mutants import FileModel
     from dyetb.ti.breaks import order
     m = FileModel("a.py", "def f(a, b):\n    x = a + b\n    y = a - b\n    timeout = a * b\n    return x, y, timeout\ndef g(a):\n    z = a + 1\n    return z\n")
