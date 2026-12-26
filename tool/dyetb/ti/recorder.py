@@ -17,6 +17,7 @@ Shared state. A function memoized by functools, or one that writes a module glob
 is then only read. A context that names such a function or global also depends on all the filling function
 reached in the process. A function that looks at a container or attribute and fills it (`if k not in self.cache: ...`) counts with all it
 has reached so far in the process. An object changed by one function and read by another is not seen (contract, limits)."""
+import ast
 import atexit
 import dis
 import gc
@@ -50,6 +51,7 @@ class Recorder:
         self.files, self.funits, self.unit_ids, self.sets, self.ctx = {}, {}, {}, {}, {}
         self.codes, self.filled, self.ncid = {}, {}, -1
         self.fired, self.archives = [], {}
+        self.watch, self.births, self.makers, self.sure = {}, {}, set(), set()
         self.alive, self.types, self.looked, self.look_s = set(), set(), 0, 0.0
         self.edges, self.lazy, self.by_name, self.blobs, self.parts = {}, {}, {}, {}, {}
         self.stack = []
@@ -75,7 +77,7 @@ class Recorder:
         self.fh.write(json.dumps(d, separators=(",", ":")) + "\n")
 
     def new(self, name):
-        return {"name": name, "codes": set(), "data": {}, "env": set(), "flags": set(), "dirs": set()}
+        return {"name": name, "serial": object(), "old": set(), "codes": set(), "data": {}, "env": set(), "flags": set(), "dirs": set()}
 
     # ---- mechanism ------------------------------------------------------------------------------
     def start(self):
@@ -103,6 +105,7 @@ class Recorder:
                         self.fired.append(code)
                         self.called(code, sys._getframe(1).f_back)
                         mon.set_local_events(self.tool, code, self.events)
+                        self.watched(code)
                     return disable
 
                 def on_run(code, offset):
@@ -115,6 +118,13 @@ class Recorder:
                                 self.called(("e", k), sys._getframe(1))
                         except Exception:  # noqa: BLE001
                             self.stack[-1]["env"].add("?")
+                        return None
+                    if code in self.watch:      # every call counts: which object is it about?
+                        c = self.stack[-1]
+                        if code not in c["codes"]:
+                            c["codes"].add(code)
+                            self.called(code, sys._getframe(1).f_back)
+                        self.whose(code, sys._getframe(1))
                         return None
                     self.stack[-1]["codes"].add(code)
                     self.fired.append(code)
@@ -252,6 +262,44 @@ class Recorder:
                 return
             f = f.f_back
 
+    def watched(self, code):
+        """First sight of a function: must each of its calls be looked at? The methods that keep a cache on their own
+        object, and the constructors of such classes and their bases."""
+        name = code.co_qualname
+        if "." not in name or "<" in name:
+            return
+        was, self.busy.on = getattr(self.busy, "on", False), True      # reading the source here is not the test's doing
+        try:
+            fu = self.file_units(self.rel(code.co_filename))
+            cls = fu.lazy().get(name)
+            if cls:
+                for n in ast.walk(fu.tree):
+                    if isinstance(n, ast.ClassDef) and n.name == cls.rsplit(".", 1)[-1]:
+                        self.makers.update([n.name] + [getattr(b, "attr", getattr(b, "id", "")) for b in n.bases])
+                self.watch[code] = "use"
+            elif name.endswith(".__init__"):
+                self.watch[code] = "birth" if name.split(".")[-2] in self.makers else "later"
+            if code in self.watch:
+                self.whose(code, sys._getframe(2))
+        finally:
+            self.busy.on = was
+
+    def whose(self, code, frame):
+        """Note an object's birth, or that a method with a cache runs on an object from before this context. An object whose
+        birth was not seen (a dataclass, a copy) is taken for an old one if its class is seen alive between tests."""
+        what, c = self.watch[code], self.stack[-1]
+        if not code.co_argcount:
+            return
+        i = id(frame.f_locals.get(code.co_varnames[0]))
+        if what == "use":
+            born = self.births.get(i)
+            if born is not c["serial"]:
+                c["old"].add(code)
+                if born is not None:
+                    self.sure.add(code)
+        elif what == "birth" or code.co_qualname.split(".")[-2] in self.makers:
+            self.births[i] = c["serial"]
+
     def put_fills(self):
         """For each function that fills shared state: all it reached in this process, code, files, variables and flags.
         Follows the recorded calls and, since a call is recorded once per context, names defined in the same file."""
@@ -259,7 +307,8 @@ class Recorder:
             for c in codes:
                 if not isinstance(c, tuple):
                     self.resolve(c)
-        units = {u for u, cls in self.lazy.items() if cls is None or cls in self.alive or not self.looked}
+        sure = {self.resolve(c)[0] for c in self.sure}
+        units = sure | {u for u, cls in self.lazy.items() if cls is None or cls in self.alive or not self.looked}
         for unit in sorted(units.union(*self.filled.values())):
             ids, facts, seen = set(), {"d": {}, "e": set(), "x": set()}, set(self.parts[unit])
             todo = list(seen)
@@ -405,7 +454,7 @@ class Recorder:
             rels.add(r[4])
             for w in r[3]:
                 self.filled.setdefault(w[1], {})[r[0]] = w[0]
-            if r[0] in self.lazy:
+            if r[0] in self.lazy and (self.lazy[r[0]] is None or code in c["old"] or self.kind != "sys.monitoring"):
                 uses.add(r[0])
         c["codes"] = set()
         for w in names & self.filled.keys():

@@ -588,9 +588,29 @@ def test_which_functions_count_as_caches():
         def no_work(scope):
             if "a" not in scope:
                 scope["a"] = 1
+        def alias(self, k):
+            d = self.cache
+            if k not in d:
+                d[k] = build()
+        def helper():
+            out = []
+            def flush():
+                if out:
+                    out.append(build())
+            flush()
+        def memoize(f):
+            seen = {}
+            def inner(k):
+                if k not in seen:
+                    seen[k] = f(k)
+            return inner
+        def node():
+            n = Node()
+            if n.x is None:
+                n.x = build()
         def local():
             d = {}
             if 1 not in d:
                 d[1] = build()
         """).encode()).lazy()
-    assert got == {"A.rebind": "A", "A.shared_table": None, "A.passed_in": None, "outer": None, "param": None}
+    assert got == {"A.rebind": "A", "A.shared_table": None, "A.passed_in": None, "outer": None, "param": None, "alias": None, "memoize": None}

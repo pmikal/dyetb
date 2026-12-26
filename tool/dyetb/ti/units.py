@@ -201,6 +201,14 @@ def _own_attrs(cls):
     return good - bad
 
 
+def _new(v):
+    """An expression that makes a new object: a literal, a display, a comprehension, a builtin container, a class by its name."""
+    if isinstance(v, ast.Call):
+        n = getattr(v.func, "attr", getattr(v.func, "id", ""))
+        return n in ("dict", "list", "set", "deque", "defaultdict", "bytearray", "copy", "sorted", "tuple", "str", "int") or n[:1].isupper()
+    return isinstance(v, (ast.Constant, ast.Dict, ast.List, ast.Set, ast.Tuple, ast.ListComp, ast.DictComp, ast.SetComp, ast.JoinedStr))
+
+
 def _item(st):
     """The text of k in `x[k] = v`; the target of `x.a = v`; None for a call such as append."""
     for t in getattr(st, "targets", None) or [getattr(st, "target", None)]:
@@ -256,11 +264,29 @@ def _fills(fn, own_attrs=()):
             looks.append((set().union(*map(keys, n.values)), n))
         elif isinstance(n, ast.Try):
             looks.append((set().union(*map(keys, n.body)), None))
-    nested = any(isinstance(n, FUNCS + (ast.Lambda,)) for n in ast.walk(fn) if n is not fn)
-    local = set() if nested else {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    # what the call makes itself lasts no longer than the call, unless an inner function that is handed out keeps it
+    inner = {n.name for n in ast.walk(fn) if isinstance(n, FUNCS) and n is not fn}
+    called = {id(n.func) for n in ast.walk(fn) if isinstance(n, ast.Call)}
+    kept = any(isinstance(n, ast.Name) and n.id in inner and isinstance(n.ctx, ast.Load) and id(n) not in called for n in ast.walk(fn))
+    made, other = set(), set()
+    for n in ast.walk(fn):
+        if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+            for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
+                if isinstance(t, ast.Name):
+                    (made if _new(n.value) else other).add(t.id)
+                else:
+                    other.update(x.id for x in ast.walk(t) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store))
+        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension, ast.NamedExpr)):
+            other.update(x.id for x in ast.walk(n.target) if isinstance(x, ast.Name))
+        elif isinstance(n, ast.withitem) and n.optional_vars is not None:
+            other.update(x.id for x in ast.walk(n.optional_vars) if isinstance(x, ast.Name))
+    local = set() if kept else made - other
+    params |= other         # an object from elsewhere under a local name: like one a caller passed in
     kind = None
     for ks, at in looks:
-        for k in (ks & stored.keys()) - local - {None}:       # a container the function made itself lasts no longer than the call
+        for k in ks & stored.keys() - {None}:
+            if k.split(".")[0] in local:
+                continue
             if k.split(".")[0] in params and not any(_item(st) and _item(st) in items(at) for st in stored[k]):
                 continue        # a caller's object: only `if k not in cache: cache[k] = ...` on the same item
             mine = k.startswith("self.") and k.count(".") == 1
