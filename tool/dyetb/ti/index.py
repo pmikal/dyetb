@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS brun(id INTEGER PRIMARY KEY, sha TEXT UNIQUE, run_id 
 CREATE TABLE IF NOT EXISTS btest(id INTEGER PRIMARY KEY, n TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS bset(id INTEGER PRIMARY KEY, sha BLOB UNIQUE, n INT, b BLOB);
 CREATE TABLE IF NOT EXISTS brk(id INTEGER PRIMARY KEY, run INT, bid TEXT, path INT, line INT, unit TEXT, h TEXT, op TEXT, cls TEXT, why TEXT,
-  ev INT, det INT, conf INT, bad INT, UNIQUE(run, bid));
+  ev INT, det INT, conf INT, bad INT, gap INT, UNIQUE(run, bid));
 CREATE TABLE IF NOT EXISTS baside(run INT, test INT, why TEXT, UNIQUE(run, test));
 CREATE INDEX IF NOT EXISTS brk_unit ON brk(path, unit);
 """
@@ -284,9 +284,9 @@ class Index:
                 b = pack([tid[x] for x in sets[i]])
                 return self.one("bset", "sha", hashlib.sha256(b).digest()[:16], n=len(sets[i]), b=b)
             for d in brks:
-                self.db.execute("INSERT OR REPLACE INTO brk(run,bid,path,line,unit,h,op,cls,why,ev,det,conf,bad) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                self.db.execute("INSERT OR REPLACE INTO brk(run,bid,path,line,unit,h,op,cls,why,ev,det,conf,bad,gap) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (run, d["id"], self.one("path", "p", d["p"]), d["ln"], d["u"], d["h"], d.get("op"), d["c"], d.get("y"),
-                                 real(d["e"]), real(d["d"]), real(d["q"]), real(d["x"])))
+                                 real(d["e"]), real(d["d"]), real(d["q"]), real(d["x"]), d.get("n", 0)))
             for d in aside:
                 for x in sets[d["t"]]:
                     self.db.execute("INSERT OR REPLACE INTO baside VALUES(?,?,?)", (run, tid[x], d.get("y")))

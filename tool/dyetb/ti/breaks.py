@@ -283,7 +283,7 @@ def write(folder, tool, root, rows, aside=None, stop_first=True, mode="none"):
     put(k="breaks", format=BREAKS_FORMAT, contract=CONTRACT, run=rid, tool=tool, started=round(time.time(), 3), stop_first=stop_first,
         mode=mode, meta=dict(revision(root), ref=os.environ.get("GITHUB_REF")))
     for r in rows:
-        put(k="brk", id=r["id"], p=r["file"], ln=r["line"], u=r["unit"], h=r["hash"], op=r.get("operator"), c=r["class"], y=r.get("why"),
+        put(k="brk", id=r["id"], p=r["file"], ln=r["line"], u=r["unit"], h=r["hash"], op=r.get("operator"), c=r["class"], y=r.get("why"), n=r.get("not_run", 0),
             e=sid(r.get("passed", ())), d=sid(r.get("detected", ())), q=sid(r.get("confirmed", ())), x=sid(r.get("unreliable", ())))
     for n, why in sorted((aside or {}).items()):
         put(k="aside", t=sid([n]), y=why)

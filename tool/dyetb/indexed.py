@@ -341,6 +341,6 @@ def evidence_rows(breaks, vs, ev):
         res = x.get("results") or {}
         out.append({"id": v["id"] or "line:%s:%d" % (v["file"], v["line"]), "file": v["file"], "line": v["line"], "unit": u,
                     "hash": ev.file_units(v["file"]).units.get(u), "operator": x.get("operator"), "class": v["class"], "why": v["why"],
-                    "passed": [t for t, o in res.items() if o == "passed"], "detected": v.get("detected_by", ()),
+                    "passed": [t for t, o in res.items() if o == "passed"], "not_run": sum(1 for o in res.values() if o == "not run"), "detected": v.get("detected_by", ()),
                     "confirmed": x.get("confirmed_catches") or (), "unreliable": x.get("unreliable_tests") or x.get("aside_here") or ()})
     return out

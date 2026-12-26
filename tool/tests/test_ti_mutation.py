@@ -310,6 +310,18 @@ def test_evidence_is_merged_once_orders_the_next_check_and_is_reported(shop):
     assert r.db("SELECT (SELECT count(*) FROM brk), (SELECT count(*) FROM bset), (SELECT count(*) FROM btest)") == [(0, 0, 0)]
 
 
+def test_a_break_some_tests_never_ran_against_names_no_unique_detector(tmp_path):
+    from dyetb.ti import breaks, effect
+    from dyetb.ti.index import Index
+    rows = [{"id": "b%d" % i, "file": "a.py", "line": i, "unit": "f", "hash": "h", "operator": "SBR", "class": "detected_by_existing",
+             "passed": ["t::x"], "detected": ["t::a"], "not_run": i % 2} for i in range(12)]
+    f = breaks.write(str(tmp_path), "check", str(tmp_path), rows, stop_first=False)
+    ix = Index(str(tmp_path / "i.sqlite"), create=True)
+    ix.merge_file(f)
+    d = effect.report(ix)
+    assert [len(x["unique_breaks"]) for x in d["unique_detection"]] == [6] and d["evidence"]["breaks_run_against_all_tests"] == 6
+
+
 def test_truncated_evidence_is_replaced_by_the_whole(shop):
     r = shop()
     r.record()
