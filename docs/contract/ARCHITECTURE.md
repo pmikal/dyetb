@@ -19,7 +19,7 @@ Hashes are over tokens, so comments and formatting do not count. Function level 
 - code that ran in its setup, call and teardown;
 - code that ran in the fixtures of wider scope that it uses, in their setup and their teardown;
 - import-time code of the modules its file can reach through imports, and of its `conftest.py` files;
-- code that filled shared state it reads: memoized functions (by decorator), functions that assign module globals, and functions that look at a container or attribute and fill it (`if k not in self.cache: ...`): a test that runs one of these counts with all that function reached in the process;
+- code that filled shared state it reads. A value computed once per process is computed in the first test that needs it, so what *that* function reached counts for every later test that can see the value. Three forms are recognised: functions memoized by a decorator, functions that assign module globals, and functions that look at a container or attribute and do work only when it is empty (`if k not in self.cache: ...`). When the cache is an attribute that each instance makes for itself, this applies only to classes seen to have living instances between tests;
 - files it opened and folders it listed inside the repository; files that git ignores included;
 - the pytest and dependency configuration, the interpreter, installed packages and pytest options.
 
