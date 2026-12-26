@@ -113,6 +113,7 @@ class Workspace:
     jobs: int = 0                # parallel mapping: worker processes (0 = default_jobs())
     test_timeout: float = 0.0    # seconds per test in map and screening runs (per_test=True); 0: none
     worker: int = 0              # in a worker's copy (clone): its number, 1..; DYETB_WORKER in its pytest runs (unset in the main copy)
+    counts: list = field(default_factory=list)      # tests run, per pytest run (shared with the workers' copies)
     _originals: dict = field(default_factory=dict)
 
     def __post_init__(self):
@@ -439,6 +440,7 @@ class Workspace:
         else:
             crashed = not timed_out
         tail = ((out or "")[-1500:] + "\n" + (err or "")[-1500:]).strip()
+        self.counts.append(len(tests))
         self._log(pyargs, envx, rc, wall, timed_out, crashed, out, err)
         res_out = RunResult(tests=tests, missing=missing, modules=modules, wall=wall, timed_out=timed_out,
                             crashed=crashed, internal_error=(not timed_out and rc == 3), returncode=rc,

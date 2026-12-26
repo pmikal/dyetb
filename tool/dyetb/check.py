@@ -17,13 +17,14 @@ import re
 import sys
 import time
 
-from . import FOOTER, __version__, budget, engine, gitdiff, marks, resources
+from . import FOOTER, __version__, budget, engine, gitdiff, indexed, marks, resources
 from .engine import CAUGHT, NOT_TRIED, UNRELIABLE, judge  # noqa: F401  (re-exported for keep and the cross-check)
 from .covmap import read_lines
 from .filter_rules import Filter
 from .imports import ImportGraph
 from .mapping import Cache, Meter, Progress, map_files, mods_in, mods_out, read_external, run_batches, state_key
 from .mutants import FileModel
+from .ti.breaks import CLASSES
 from .workspace import Workspace, default_jobs, keep_note, note_crash
 from .xcache import XCache
 
@@ -439,11 +440,12 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
                use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
                progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
                tasks_dir=None, suite=None, jobs=0, shard=None, shard_seed=0, defer=None, defer_slowest=0,
-               times_report=None, stop_before_s=None, map_share=None, stop_after=None, test_timeout=None, _ctx=None):
+               times_report=None, stop_before_s=None, map_share=None, stop_after=None, test_timeout=None, index=None, use_index=True, _ctx=None):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break.
-    stop_after="map" (`dyetb warm --stop-after map`): stop once the map is stored, before screening."""
+    stop_after="map" (`dyetb warm --stop-after map`): stop once the map is stored, before screening.
+    index: an index of recorded test runs (`dyetb merge`); default .dyetb/index.sqlite when it is there (indexed.py)."""
     if warm:
         all_lines, full, cross_commit, use_cache = True, False, True, True
     shard = shard if warm else None      # (k, n): this warm-up maps the k-th of n balanced parts (warmshard.py)
@@ -511,6 +513,13 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
     changes = {rel: [ln for ln in lines if ln in models[rel].code_lines] for rel, lines in changes.items()}
     no_code = {rel: changed_count[rel] for rel, lines in changes.items() if not lines}
     changes = {rel: lines for rel, lines in changes.items() if lines}
+
+    ev = None       # what the index says; the steps it adds are in indexed.py
+    if use_index and not warm and suite is None:
+        from .ti import breaks as tib
+        ix = index or os.path.join(root, tib.DEFAULT)
+        ev = tib.Evidence(ix if index or os.path.exists(ix) else None, root, "no index at %s" % (index or tib.DEFAULT))
+        report["index"] = {"path": ix, "mode": ev.mode, "why": ev.why}
 
     if not changes and not no_code:
         report.update({"files": {}, "breaks": [], "findings": [], "exit": NOTHING_JUDGED,
@@ -623,7 +632,8 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
                                     + ("" if shard is None else ".shard-%d-of-%d" % shard), root, wst)
         return "\n".join(lines)
 
-    cache = None
+    cache = early = None
+    line_aside = {}      # line_aside: (file, statement line) -> tests set aside while judging a break there
     wctx = {}       # dyetb warm: test counts, measured times and deferred files, for the times report
     ctx["warm_end"] = warm_end
 
@@ -640,9 +650,30 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
         if cache is not None and getattr(cache, "xc", None) is not None and cache.xc.on:
             report["cache_invalidated"] = cache.xc.invalidation()
 
+    def give_verdicts(done, open_lines=()):
+        """The class of every result, and the evidence file for the next index when recordings are kept here."""
+        report["verdicts"] = indexed.verdicts(done, report.get("files") or {}, open_lines)
+        report["classes"] = {c: sum(1 for v in report["verdicts"] if v["class"] == c) for c in CLASSES}
+        report["pytest_runs"], report["test_runs"] = len(ws.counts), sum(ws.counts)
+        recs = os.path.join(root, ".dyetb", "records")
+        if ev is None or not (index or ev.path or os.path.isdir(recs)):
+            return
+        rows = indexed.evidence_rows(done, report["verdicts"], ev)
+        if rows:
+            from .ti import breaks as tib
+            try:
+                report["index"]["evidence"] = tib.write(recs, "check", root, rows, report.get("set_aside"), stop_first, ev.mode)
+            except OSError as e:
+                report["index"]["evidence_error"] = str(e)
+
     def finish(code, msg=None):
         tm["total_s"] = round(time.perf_counter() - t_start, 2)
         report["exit"] = code
+        if code == BUDGET and not warm:     # ended before the map or the screening was done: what the index settled stands
+            if early is not None:
+                report["breaks"] = [x for x in ctx.get("breaks") or () if x["status"] == "caught"]
+            give_verdicts(report.get("breaks") or [], [(rel, ln) for rel, ls in changes.items() for ln in ls
+                                                       if models[rel].break_for_line(ln, None)[0] is not None])
         note = keep_note(ws, code, report)
         note_invalid()
         if msg and not warm:
@@ -658,6 +689,22 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
             print("\n" + FOOTER, file=out)
         _write_json(json_path, report)
         return code
+
+    set_aside = {}
+
+    def judge_break(b, tests, prior, cm):
+        r = engine.run_break(ws, b.file, models[b.file].apply(b), tests, set_aside, lambda ts: per_break_timeout(ts, cm),
+                             stop_first=stop_first, deadline=deadline, prior=prior, line_aside=line_aside,
+                             line_key=(b.file, models[b.file].stmt_start(b.line)))
+        return {**b.to_dict(), "description": b.describe(), **r}
+
+    def by_worth(cm):
+        """The order of breaks when an index is there (ti/breaks.order): the last of a break's three fields is its tests, or its function."""
+        from .ti import breaks as tib
+        useful = ev.usefulness()
+        dur = lambda ts: cm.startup + sum(sorted(cm.clean.get(t, {}).get("duration", 0.0) for t in ts)[:10])
+        cost = lambda x: dur(x[2]) if isinstance(x[2], list) else dur(cm.tests_for(x[0].file, x[1].lineno))
+        return lambda items: tib.order(items, useful, cost)
 
     try:
         for rel in changes:
@@ -831,6 +878,32 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
             for ln in est_lines:
                 pg.note(ln)
             pg.estimator = warmest.Measured(pg, counts, got.get("wall"), n_cold, lanes)
+        # ---- the index: judge what a few likely tests can settle, before any map is made ------------
+        if ev is not None and ev.ix is not None:
+            t_i = time.perf_counter()
+            if full or coverage_data:
+                ev.mode, ev.why = "none", ["not used with %s" % ("--full" if full else "--coverage-data")]
+            else:
+                pg.phase("index", "tests recorded as running the changed functions")
+                ev.settle(got["collected"], got.get("failed") or {}, list(changes))
+                if stop_first:      # --all-tests asks for every test on every break
+                    early = indexed.Early(ws, ev, models, changes, set_aside, deadline, pg, lambda b, ts, prior=(): judge_break(b, ts, prior, early.map),
+                                          lambda ts: per_break_timeout(ts, early.map), use_fork)
+                    early.run(early.targets(DECLARATIONS, _inside_function), by_worth(early.map))
+                    report["index"]["early"] = {k: v for k, v in early.info.items() if k != "first_s"}
+                    ctx["breaks"] = list(early.done.values())
+                open_ = early.open_files(DECLARATIONS) if early else list(changes)
+                more = set()
+                if ev.mode == "current":
+                    more, open_ = indexed.required_files(ev, models, changes, open_, DECLARATIONS, _inside_function)
+                    report["index"]["files_chosen"] = len(more)
+                if len(open_) < len(changes):       # the import graph is only asked about files with something left to judge
+                    n2, w2, _ = graph.select(open_) if open_ else ((), (), {})
+                    ordered = list(dict.fromkeys(narrow + wide)) + sorted(more - set(wide))
+                    narrow = [f for f in ordered if f in more or (f in set(n2) and f in set(narrow))]
+                    wide = [f for f in ordered if f in more or f in set(w2)]
+            report["index"].update(mode=ev.mode, why=ev.why)
+            tm["index_s"] = round(time.perf_counter() - t_i, 2)
         budget.check(deadline, "choosing tests")
         ext = read_external(coverage_data, ws, list(changes)) if coverage_data else None
         report["selection"] = {"narrow_test_files": None if narrow is None else len(narrow),
@@ -880,6 +953,8 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
             report["test_durations"] = {n: t["duration"] for n, t in cmap.clean.items() if "duration" in t}
         if suite is not None and (minfo.get("crashed_batches") or minfo.get("collection_incomplete")):
             return finish(2, "dyetb suite: incomplete baseline collection")
+        if early is not None:
+            early.merge_into(cmap)
         if not minfo["complete"] and warm:
             here = max(minfo.get("files_seen_done", 0), minfo.get("files_mapped", 0)) - minfo.get("from_cache", 0)
             return finish(3, warm_end(False, minfo.get("wall_s", 0.0), here))
@@ -932,12 +1007,14 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
         judges = set()
         for rel, sls in stmt.items():
             budget.check(deadline, "choosing the tests to screen")
-            for sl in sls:
+            settled = {models[rel].stmt_start(ln) for r, ln in (early.done if early else ()) if r == rel} - {
+                models[rel].stmt_start(ln) for ln in changes[rel] if early and (rel, ln) not in early.done}
+            for sl in sls - settled:
                 judges |= cmap.tests_for(rel, sl)
         if suite is not None:
             judges.update(cmap.clean)
-        set_aside = {t: "first run (coverage map) on unchanged code: %s" % cmap.clean[t]["outcome"]
-                     for t in judges if t in cmap.clean and cmap.clean[t]["outcome"] != "passed"}
+        set_aside.update({t: "first run (coverage map) on unchanged code: %s" % cmap.clean[t]["outcome"]
+                          for t in judges if t in cmap.clean and cmap.clean[t]["outcome"] != "passed" and t not in set_aside})
         aside_cov = {}
         for rel, per in cmap.lines.items():
             for ln, ts in per.items():
@@ -1031,7 +1108,8 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
         # Fork server: later runs start from a process that has already imported
         # pytest and the third-party modules (never the project's own code).
         t_mark = time.perf_counter()
-        report["fork_server"] = (ws.start_server(cmap.run.modules) if use_fork else {"used": False, "why": "--no-fork"})
+        report["fork_server"] = (early.server if early is not None and early.server is not None else
+                                 ws.start_server(cmap.run.modules) if use_fork else {"used": False, "why": "--no-fork"})
         tm["fork_server_s"] = round(time.perf_counter() - t_mark, 2)
         tm["setup_s"] = round(time.perf_counter() - t_start, 2)
 
@@ -1060,6 +1138,9 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
                 if why:  # not worth a test whether or not a test runs it (TSE §2: eligible = covered and not arid)
                     filtered[why] = filtered.get(why, 0) + 1        # counted per changed line
                     fr.setdefault("filtered", {})[ln] = why
+                    continue
+                if early is not None and (rel, ln) in early.done:
+                    fr["reached"].append(ln)
                     continue
                 passing = judges_for(cmap.tests_for(rel, sl))
                 if not passing:
@@ -1092,7 +1173,9 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
 
         # Order under the budget: seeded from content, so the cut-off does not pick the sample.
         todo.sort(key=lambda bt: hashlib.sha256(bt[0].id.encode()).hexdigest())
-        breaks, not_tried = [], 0
+        if ev is not None and ev.ix is not None:
+            todo = [x[::2] for x in by_worth(cmap)([(b, models[b.file].stmt_at(b.line), ts) for b, ts in todo])]
+        breaks, not_tried = list(early.done.values()) if early else [], 0
         ctx["breaks"] = breaks
         pg.phase("breaking", "%d breaks" % len(todo))
 
@@ -1101,15 +1184,17 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
             _categorize(files_report, models, changes)
             return finish(suite.process(ws, models, todo, report, deadline))
 
-        line_aside = {}      # (file, statement line) -> tests set aside while judging a break there
-
         def run_break(b, tests, prior=()):
-            r = engine.run_break(ws, b.file, models[b.file].apply(b), tests, set_aside,
-                                 lambda ts: per_break_timeout(ts, cmap), stop_first=stop_first, deadline=deadline,
-                                 prior=prior, line_aside=line_aside, line_key=(b.file, models[b.file].stmt_start(b.line)))
-            return {**b.to_dict(), "description": b.describe(), **r}
+            if early is not None and b.id in early.tests:
+                return early.again(b, tests, prior)
+            r = judge_break(b, tests, prior, cmap)
+            if r["status"] in JUDGED:
+                tm.setdefault("first_verdict_s", round(time.perf_counter() - t_start, 2))
+            return r
 
-        tests_of = {}
+        tests_of = dict(early.tests) if early else {}
+        if early is not None and early.done:
+            tm["first_verdict_s"] = round(early.info["first_s"] - t_start, 2)
         t_mark = time.perf_counter()
         for b, tests in todo:
             if time.perf_counter() >= deadline:
@@ -1147,12 +1232,20 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
                           cache, pg, run_break, judges_for, rejudge, narrow)
         _survivor_guard(report, ws, models, changes, cmap, breaks, files_report, set_aside, aside_cov, deadline,
                         cache, pg, judges_for, rejudge)
+        if ev is not None and ev.mode == "current":
+            def screen(ts):
+                return screen_tests(ws, ts, set_aside, list(changes), cmap.lines, deadline, cache, pg, startup=cmap.startup,
+                                    durations={t: r.get("duration", 0.0) for t, r in cmap.clean.items()}, fixed=cmap.credit)[0]
+            indexed.complete(report, ws, ev, models, cmap, breaks, tests_of, set_aside, deadline, pg, run_break, judges_for, screen,
+                             lambda ts: per_break_timeout(ts, cmap))
+            rejudge()
         tm["survivor_checks_s"] = round(time.perf_counter() - t_mark, 2)
         report["cross_commit"] = cache.xc.stats() if cache.xc.on else None
         _not_judged_uncollected(report, graph if not full else None, changes, breaks, files_report)
         _not_judged_deferred(report, graph if not full else None, changes, breaks, files_report)
-        _not_judged_map(report, graph if not full else None, changes, breaks, files_report)
-        _not_certain_dynamic(report, graph if not full else None, changes, breaks, cmap)
+        partly = [x for x in breaks if not x.get("complete")]
+        _not_judged_map(report, graph if not full else None, changes, partly, files_report)
+        _not_certain_dynamic(report, graph if not full else None, changes, partly, cmap)
         for x in breaks:
             if x["status"] == "only set-aside tests":
                 files_report[x["file"]]["reached"].remove(x["line"]) if x["line"] in files_report[x["file"]]["reached"] else None
@@ -1177,6 +1270,7 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
                 fr["not_tried_budget"] = sorted(set(fr["not_tried_budget"]))
         not_tried = sum(len(fr.get("not_tried_budget", [])) for fr in files_report.values())
         report["breaks"] = breaks
+        give_verdicts(breaks)
         # unstable breaks are findings too, labelled, in the same order as the others
         survivors = [x for x in breaks if x["status"] in ("survived", "unstable")]
         _merge_nested(survivors, models)      # one finding when an outer and inner break have the same effect
@@ -1203,7 +1297,7 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
         report["cap"] = {"rule": "%d x changed files (TSE §2.3)" % cap_factor, "value": cap, "over_cap_not_shown": over_cap}
         report["budget"] = {"budget_s": budget_s, "used_s": round(time.perf_counter() - t_start, 2),
                             "map_spent_s": round(mclock.spent, 2), "map_allowance_s": round(mclock.allowance, 2),
-                            "breaks_possible": len(todo) + report.get("widening", {}).get("new_breaks", 0),
+                            "breaks_possible": len(todo) + (len(early.done) if early else 0) + report.get("widening", {}).get("new_breaks", 0),
                             "breaks_tried": len(breaks), "breaks_not_tried": not_tried}
         report["cache"].update({"hits": cache.hits, "misses": cache.misses,
                                 "warm": cache.misses == 0 and cache.hits > 0})
@@ -1304,11 +1398,13 @@ def _ended_early(report, phase, t_start, json_path, out, warm):
 def _setup_unfinished(report, what, detail):
     report["setup_unfinished"] = {"phase": what, "detail": detail}
     t = report["timing"]
-    return ("dyetb check: setup did not finish within the %.0f s budget, so no break was tried.\n"
+    n = ((report.get("index") or {}).get("early") or {}).get("detected")
+    so_far = "so only %d breaks were judged, by tests the index suggested; each was detected" % n if n else "so no break was tried"
+    return ("dyetb check: setup did not finish within the %.0f s budget, %s.\n"
             "  It stopped during %s (%s).\n"
             "  %s\n"
             "  Give more time with --budget (e.g. --budget 30m).\n"
-            "  Time so far: %s" % (report["budget_s"], what, detail,
+            "  Time so far: %s" % (report["budget_s"], so_far, what, detail,
                                    "Finished parts are cached: running dyetb check again continues from there."
                                    if (report.get("cache") or {}).get("enabled") else "The cache is off (--no-cache), so a new run starts again.",
                                    ", ".join("%s %.0f s" % (k[:-2].replace("_", " "), v) for k, v in t.items() if k.endswith("_s"))))
@@ -2647,6 +2743,13 @@ def _print_report(r, out):
           % (n_(cnt["nothing_to_break"], "line is", "lines are"), "it" if cnt["nothing_to_break"] == 1 else "them"))
     p("  %s skipped as not worth a test (filter rules)" % n_(cnt.get("filtered", 0), "line"))
     hidden = len(r["cap"]["over_cap_not_shown"]) + len(r.get("marked_hidden") or [])
+    ix = r.get("index") or {}
+    if ix.get("mode", "none") != "none":
+        p("  Index: %s; %d of the breaks were detected by the few tests it suggested, before the coverage map." % (
+            "current for this tree" if ix["mode"] == "current" else "partial or of another state of the code (%s), used only to try likely tests first"
+            % "; ".join(ix["why"][:2]), (ix.get("early") or {}).get("detected", 0)))
+    elif ix.get("why") and not ix["why"][0].startswith("no index at .dyetb"):
+        p("  Index: not used (%s)." % ix["why"][0])
     p("  %d of %s tried in %.0f s of a %.0f s budget: tests noticed %d, no test noticed %d%s%s"
       % (b["breaks_tried"], n_(b["breaks_possible"], "break"), b["used_s"], b["budget_s"], caught, surv,
          ", only in some runs %d" % unst if unst else "",
@@ -2703,7 +2806,12 @@ def _print_report(r, out):
                 p("        and %d more" % more)
             if x.get("checked_against"):
                 p("      Not certain: %s." % x["checked_against"])
+            elif x.get("complete"):
+                p("      Every test the recorded dependencies cannot rule out (%d) was run against it." % x["cannot_rule_out"])
             p("      id %s   (if this is not worth a test: dyetb mark %s not-useful)" % (x["id"], x["id"]))
+        if any(not x.get("complete") for x in r["findings"]):
+            p("  \"No test noticed\" is about the tests that were run against the change, as listed; it is no proof that no")
+            p("  existing test would notice it.")
         if r["cap"]["over_cap_not_shown"]:      # say how many the cap hid
             p("  ... and %s not shown: the display shows at most %d (%s); every finding is in the JSON report (--json)."
               % (n_(len(r["cap"]["over_cap_not_shown"]), "more finding"), r["cap"]["value"], r["cap"]["rule"]))

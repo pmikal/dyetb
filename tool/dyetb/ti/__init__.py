@@ -7,3 +7,4 @@ matches the tree being asked about or it does not. docs/contract/ is the version
 CONTRACT = "1.0"        # the CLI, JSON and exit codes (docs/contract/README.md)
 RECORD_FORMAT = 1       # record files
 INDEX_FORMAT = 1        # the SQLite index
+BREAKS_FORMAT = 1       # files of judged breaks (breaks.py), kept next to the record files

@@ -5,7 +5,11 @@ that a test is up to date (impact.py asks that of a given tree).
  obs       test x environment x dependencies: outcome, duration, run. The newest KEEP distinct ones are kept,
            so branches that diverge do not push each other out
  test      totals per test: runs, failures, retries, and flips (another outcome on the same dependencies)
-"""
+ outside   per run: the functions that ran outside every test (import of a test file, conftest or plugin)
+ brun, brk, bset, btest, baside   breaks judged by `dyetb check` and `verify` (breaks.py): which tests ran and which detected
+
+The tables of the second group came later. They are added to an existing file by the next merge and a reader does without them,
+so the format number stays: an older dyetb reads the file as before."""
 import gzip
 import hashlib
 import hmac
@@ -14,7 +18,8 @@ import os
 import sqlite3
 import time
 
-from . import INDEX_FORMAT, RECORD_FORMAT
+from . import BREAKS_FORMAT, INDEX_FORMAT, RECORD_FORMAT
+from .units import MODULE
 
 KEEP = 3
 SCHEMA = """
@@ -32,6 +37,15 @@ CREATE TABLE IF NOT EXISTS test(id INTEGER PRIMARY KEY, n TEXT UNIQUE, runs INT 
 CREATE TABLE IF NOT EXISTS obs(id INTEGER PRIMARY KEY, test INT, env INT, own INT, shared INT, aux INT, outcome TEXT,
   dur REAL, run INT, started REAL, complete INT, passes INT, UNIQUE(test, env, own, shared, aux));
 CREATE INDEX IF NOT EXISTS obs_test ON obs(test);
+CREATE TABLE IF NOT EXISTS outside(run INTEGER PRIMARY KEY, b BLOB);
+CREATE TABLE IF NOT EXISTS brun(id INTEGER PRIMARY KEY, sha TEXT UNIQUE, run_id TEXT UNIQUE, tool TEXT, mode TEXT, rev TEXT, dirty INT, ref TEXT,
+  started REAL, merged REAL, trust TEXT, stop_first INT, complete INT);
+CREATE TABLE IF NOT EXISTS btest(id INTEGER PRIMARY KEY, n TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS bset(id INTEGER PRIMARY KEY, sha BLOB UNIQUE, n INT, b BLOB);
+CREATE TABLE IF NOT EXISTS brk(id INTEGER PRIMARY KEY, run INT, bid TEXT, path INT, line INT, unit TEXT, h TEXT, op TEXT, cls TEXT, why TEXT,
+  ev INT, det INT, conf INT, bad INT, UNIQUE(run, bid));
+CREATE TABLE IF NOT EXISTS baside(run INT, test INT, why TEXT, UNIQUE(run, test));
+CREATE INDEX IF NOT EXISTS brk_unit ON brk(path, unit);
 """
 
 
@@ -119,6 +133,8 @@ class Index:
                 bad += 1
                 continue
             k = d.get("k")
+            if k == "breaks":
+                return self._merge_breaks(path, sha, trust)
             if k == "head":
                 head = d
                 if d.get("format") != RECORD_FORMAT:
@@ -172,6 +188,9 @@ class Index:
                 if k_ not in sid:
                     sid[k_] = self.add_set({uid[x] for x in k_})
                 return sid[k_]
+            out = {x for n, c in ctxs.items() if isinstance(n, str) and (n == "process" or n.startswith("collect:")) for x in sets[c["s"]]}
+            if "process" in ctxs:       # written last: without it, what ran outside the tests is not known
+                self.db.execute("INSERT OR REPLACE INTO outside VALUES(?,?)", (run, pack({uid[x] for x in out if units[x][1] != MODULE})))
             for t in tests:
                 own = ctxs.get(t["c"])
                 f = t["n"].split("::", 1)[0]
@@ -222,6 +241,61 @@ class Index:
         self.db.execute("DELETE FROM obs WHERE test=? AND env=? AND id NOT IN (SELECT id FROM obs WHERE test=? AND env=? "
                         "ORDER BY complete DESC, started DESC LIMIT ?)", (tid, env, tid, env, KEEP))
 
+    def _merge_breaks(self, path, sha, trust):
+        if self.db.execute("SELECT 1 FROM brun WHERE sha=?", (sha,)).fetchone():
+            return {"file": path, "status": "duplicate", "tests": 0}
+        head, sets, tests, brks, aside, end, bad = {}, {}, {}, [], [], None, 0
+        for d in _lines(path):
+            k = d and d.get("k")
+            if k == "breaks":
+                head = d
+                if d.get("format") != BREAKS_FORMAT:
+                    return {"file": path, "status": "unsupported format %s" % d.get("format"), "tests": 0}
+            elif k == "t":
+                tests[d["i"]] = d["n"]
+            elif k == "set":
+                cur, sets[d["i"]] = 0, []
+                for x in d["u"]:
+                    cur += x
+                    sets[d["i"]].append(cur)
+            elif k == "brk":
+                brks.append(d)
+            elif k == "aside":
+                aside.append(d)
+            elif k == "end":
+                end = d
+            else:
+                bad += 1
+        whole, meta = end is not None and not bad and end["breaks"] == len(brks), head.get("meta") or {}
+        old = self.db.execute("SELECT r.id, r.complete, count(k.id) FROM brun r LEFT JOIN brk k ON k.run=r.id WHERE r.run_id=? GROUP BY r.id",
+                              (head["run"],)).fetchone()
+        if old and (old[1], old[2]) >= (int(whole), len(brks)):     # a cut copy of a run that is here already
+            return {"file": path, "status": "duplicate", "tests": 0}
+        with self.db:
+            if old:
+                self._drop_brun(old[0])
+            run = self.db.execute("INSERT INTO brun(sha,run_id,tool,mode,rev,dirty,ref,started,merged,trust,stop_first,complete) "
+                                  "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (sha, head["run"], head.get("tool"), head.get("mode"), meta.get("rev"),
+                                  int(bool(meta.get("dirty", True))), meta.get("ref"), head["started"], time.time(), trust,
+                                  int(bool(head.get("stop_first"))), int(whole))).lastrowid
+            tid = {i: self.one("btest", "n", n) for i, n in tests.items()}
+
+            def real(i):
+                b = pack([tid[x] for x in sets[i]])
+                return self.one("bset", "sha", hashlib.sha256(b).digest()[:16], n=len(sets[i]), b=b)
+            for d in brks:
+                self.db.execute("INSERT OR REPLACE INTO brk(run,bid,path,line,unit,h,op,cls,why,ev,det,conf,bad) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                (run, d["id"], self.one("path", "p", d["p"]), d["ln"], d["u"], d["h"], d.get("op"), d["c"], d.get("y"),
+                                 real(d["e"]), real(d["d"]), real(d["q"]), real(d["x"])))
+            for d in aside:
+                for x in sets[d["t"]]:
+                    self.db.execute("INSERT OR REPLACE INTO baside VALUES(?,?,?)", (run, tid[x], d.get("y")))
+        return {"file": path, "status": "merged" if whole else "merged, incomplete", "tests": 0, "breaks": len(brks), "trust": trust, "run": head["run"]}
+
+    def _drop_brun(self, i):
+        for t, c in (("brk", "run"), ("baside", "run"), ("brun", "id")):
+            self.db.execute("DELETE FROM %s WHERE %s=?" % (t, c), (i,))
+
     # ---- retention ------------------------------------------------------------------------------
     def compact(self, max_age_days=30, now=None):
         """Drop observations older than the limit and everything nothing refers to any more."""
@@ -231,12 +305,18 @@ class Index:
             self.db.execute("DELETE FROM test WHERE id NOT IN (SELECT test FROM obs) AND last < ?", (limit,))
             self.db.execute("DELETE FROM uset WHERE id NOT IN (SELECT own FROM obs UNION SELECT shared FROM obs)")
             self.db.execute("DELETE FROM aux WHERE id NOT IN (SELECT aux FROM obs)")
+            self.db.execute("DELETE FROM run WHERE id NOT IN (SELECT run FROM obs) AND started < ?", (limit,))
+            self.db.execute("DELETE FROM outside WHERE run NOT IN (SELECT id FROM run)")
+            for (i,) in self.db.execute("SELECT id FROM brun WHERE started < ?", (limit,)).fetchall():
+                self._drop_brun(i)
+            self.db.execute("DELETE FROM bset WHERE id NOT IN (SELECT ev FROM brk UNION SELECT det FROM brk UNION SELECT conf FROM brk UNION SELECT bad FROM brk)")
+            named = {t for b, in self.db.execute("SELECT b FROM bset") for t in unpack(b)} | {t for t, in self.db.execute("SELECT test FROM baside")}
+            self.db.executemany("DELETE FROM btest WHERE id=?", [(t,) for t, in self.db.execute("SELECT id FROM btest").fetchall() if t not in named])
             used = set()
-            for (b,) in self.db.execute("SELECT b FROM uset"):
+            for (b,) in self.db.execute("SELECT b FROM uset UNION ALL SELECT b FROM outside"):
                 used.update(unpack(b))
             gone = [(u,) for (u,) in self.db.execute("SELECT id FROM unit") if u not in used]
             self.db.executemany("DELETE FROM unit WHERE id=?", gone)
-            self.db.execute("DELETE FROM run WHERE id NOT IN (SELECT run FROM obs) AND started < ?", (limit,))
         self.db.execute("VACUUM")
 
     def stats(self):
