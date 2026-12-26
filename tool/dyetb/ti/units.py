@@ -135,10 +135,24 @@ class FileUnits:
         return MODULE
 
     def lazy(self):
-        """The units that look like a fill-once cache (_fills)."""
+        """{unit: None or class name} of the functions that look like a fill-once cache (_fills). A class name: the
+        cache is an attribute each instance makes for itself, so it matters only where instances outlive a test."""
         if not hasattr(self, "_lazy"):
-            self._lazy = {self.at(min([n.lineno] + [d.lineno for d in n.decorator_list])) for n in ast.walk(self.tree)
-                          if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and _fills(n)} - {MODULE} if self.tree else set()
+            self._lazy = {}
+
+            def visit(body, cls, attrs):
+                for n in body:
+                    if isinstance(n, ast.ClassDef):
+                        visit(n.body, (cls + "." if cls else "") + n.name, _own_attrs(n))
+                    elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        k = _fills(n, attrs)
+                        if k:
+                            self._lazy[self.at(min([n.lineno] + [d.lineno for d in n.decorator_list]))] = cls if k == "own" else None
+                    else:
+                        visit([x for x in ast.iter_child_nodes(n) if isinstance(x, ast.stmt)], cls, attrs)
+            if self.tree:
+                visit(self.tree.body, "", set())
+            self._lazy.pop(MODULE, None)
         return self._lazy
 
     def referring(self, names):
@@ -156,33 +170,91 @@ class FileUnits:
         return out
 
 
-def _fills(fn):
-    """Does this function store into an attribute, item or free variable that it also looks at first? The mark of a cache."""
+# calls whose being skipped changes nothing a test could depend on in project code
+PLAIN = {"len", "isinstance", "issubclass", "hasattr", "getattr", "setattr", "dict", "list", "set", "tuple", "str", "int", "float", "bool", "bytes", "id",
+         "repr", "type", "frozenset", "append", "add", "get", "pop", "setdefault", "update", "extend", "insert", "discard", "remove", "items", "keys",
+         "values", "copy", "clear", "format", "join", "split", "strip", "lower", "upper", "startswith", "endswith", "encode", "decode", "ValueError",
+         "TypeError", "KeyError", "RuntimeError", "AttributeError", "NotImplementedError", "AssertionError", "super", "min", "max", "sorted", "range",
+         "enumerate", "zip", "iter", "deque", "OrderedDict", "defaultdict", "popleft", "appendleft"}
+FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _own_attrs(cls):
+    """Attributes every instance starts afresh: set in the class's methods to a constant or a new, empty container, never to
+    an object from elsewhere, and not a mutable class attribute."""
+    good, bad = set(), set()
+
+    def fresh(v):
+        return isinstance(v, ast.Constant) or (isinstance(v, (ast.Dict, ast.List, ast.Set, ast.Tuple)) and not list(ast.iter_child_nodes(v))[:-1]) or (
+            isinstance(v, ast.Call) and not v.args and getattr(v.func, "attr", getattr(v.func, "id", "")) in PLAIN | {"WeakKeyDictionary", "WeakValueDictionary"})
+    for n in cls.body:
+        if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+            for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
+                if isinstance(t, ast.Name):
+                    (good if isinstance(n.value, ast.Constant) else bad).add(t.id)
+        if isinstance(n, FUNCS) and n.name in ("__init__", "__new__", "__post_init__", "setup", "reset"):
+            for x in ast.walk(n):
+                ts = x.targets if isinstance(x, ast.Assign) else [x.target] if isinstance(x, ast.AnnAssign) and x.value is not None else []
+                for t in ts:
+                    if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                        (good if fresh(x.value) else bad).add(t.attr)
+    return good - bad
+
+
+def _fills(fn, own_attrs=()):
+    """Does this function look at an attribute, item or outer variable, store into it, and make calls only when it was not
+    there? The mark of a cache or a once-only step. "own": on attributes each instance makes for itself; "any": on others."""
     def key(n):
         while isinstance(n, ast.Subscript):
             n = n.value
         return ast.unparse(n) if isinstance(n, (ast.Attribute, ast.Name)) else None
-    stored, seen = set(), set()
+
+    def keys(n):
+        return {key(x) for x in ast.walk(n) if isinstance(x, (ast.Attribute, ast.Subscript, ast.Name))}
+
+    def works(nodes):
+        return any(isinstance(x, ast.Await) or isinstance(x, ast.Call) and getattr(x.func, "attr", getattr(x.func, "id", "?")) not in PLAIN
+                   for n in nodes for x in ast.walk(n))
+    stored, looks = {}, []
     for n in ast.walk(fn):
         ts = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, (ast.AnnAssign, ast.AugAssign)) else []
-        stored |= {key(t) for t in ts if isinstance(t, (ast.Attribute, ast.Subscript))}
+        for t in ts:
+            if isinstance(t, (ast.Attribute, ast.Subscript)):
+                stored.setdefault(key(t), []).append(n)
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
-            if n.func.attr == "setdefault":
-                stored.add(key(n.func.value))
-                seen.add(key(n.func.value))
-            if n.func.attr in ("append", "add", "update", "extend", "insert"):
-                stored.add(key(n.func.value))
+            if n.func.attr in ("append", "add", "update", "extend", "insert", "__setitem__", "setdefault"):
+                stored.setdefault(key(n.func.value), []).append(n)
             if n.func.attr in ("get", "pop"):
-                seen.add(key(n.func.value))
+                looks.append(({key(n.func.value)}, None))
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("hasattr", "getattr", "setattr") and len(n.args) > 1:
-            if isinstance(n.args[1], ast.Constant):
-                (stored if n.func.id == "setattr" else seen).add("%s.%s" % (key(n.args[0]), n.args[1].value))
+            k = "%s.%s" % (key(n.args[0]), n.args[1].value) if isinstance(n.args[1], ast.Constant) else key(n.args[0])
+            if n.func.id == "setattr":
+                stored.setdefault(k, []).append(n)
             else:
-                (stored if n.func.id == "setattr" else seen).add(key(n.args[0]))
-        looks = [n.test] if isinstance(n, (ast.If, ast.IfExp, ast.While)) else n.values if isinstance(n, ast.BoolOp) else \
-            n.body if isinstance(n, ast.Try) else []
-        for t in looks:
-            seen |= {key(x) for x in ast.walk(t) if isinstance(x, (ast.Attribute, ast.Subscript, ast.Name))}
-    nested = any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) for n in ast.walk(fn) if n is not fn)
-    own = set() if nested else {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    return bool((stored & seen) - own - {None})         # a container the function made itself lasts no longer than the call
+                looks.append(({k}, None))
+        if isinstance(n, (ast.If, ast.While)):
+            looks.append((keys(n.test), n))
+        elif isinstance(n, ast.IfExp):
+            looks.append((keys(n.test), n))
+        elif isinstance(n, ast.BoolOp):
+            looks.append((set().union(*map(keys, n.values)), n))
+        elif isinstance(n, ast.Try):
+            looks.append((set().union(*map(keys, n.body)), None))
+    nested = any(isinstance(n, FUNCS + (ast.Lambda,)) for n in ast.walk(fn) if n is not fn)
+    local = set() if nested else {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    kind = None
+    for ks, at in looks:
+        for k in (ks & stored.keys()) - local - {None}:       # a container the function made itself lasts no longer than the call
+            region = [fn]
+            if isinstance(at, ast.If):      # stored in one branch: that branch is what a hit leaves out
+                for branch in (at.body, at.orelse):
+                    inside = {id(x) for b in branch for x in ast.walk(b)}
+                    if branch and all(id(st) in inside for st in stored[k]):
+                        region = branch
+            elif isinstance(at, (ast.BoolOp, ast.IfExp)):
+                region = [at]
+            if works(region):
+                if not (k.startswith("self.") and k[5:] in own_attrs):
+                    return "any"
+                kind = "own"
+    return kind

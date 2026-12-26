@@ -65,8 +65,14 @@ for c, files in todo[k - 1::m]:
         cand = {t["id"] for t in d["run"]["tests"] if t["candidate"]}
         order = [t["id"] for t in d["run"]["tests"]]
         first = next((i + 1 for i, t in enumerate(order) if t in fell), None)
-        row[model] = {"share": round(len(skip) / max(1, len(before)), 3), "missed": sorted((fell | lost) & skip)[:20], "candidates": len(cand),
-                      "failing_that_are_candidates": len(fell & cand), "first_failure_at": first, "run": len(order)}
+        maybe = sorted((fell | lost) & skip)
+        if maybe:       # does it fail on its own with the bug in place, or only because the session broke or a neighbour failed?
+            dyetb("record", "--out", full + model, "--", sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *maybe[:200])
+            alone = outcomes(full + model)
+            row[model + "_suspected"] = len(maybe)
+            maybe = [t for t in maybe[:200] if alone.get(t) in BAD or t not in alone]
+        row[model] = {"share": round(len(skip) / max(1, len(before)), 3), "missed": maybe[:20], "candidates": len(cand),
+                      "false_green": bool(fell) and not fell - skip, "failing_that_are_candidates": len(fell & cand), "first_failure_at": first, "run": len(order)}
     rows.append(row)
     sh("git", "reset", "-q", "--hard")
     shutil.rmtree(tmp, ignore_errors=True)
@@ -75,7 +81,7 @@ for c, files in todo[k - 1::m]:
 red = [r for r in rows if r["failing"] or r["not_run"]]
 med = lambda x: sorted(x)[len(x) // 2] if x else None  # noqa: E731
 print(json.dumps({"repo": os.path.basename(repo), "fixes": len(rows), "that_fail_a_test": len(red), "failing_tests": sum(r["failing"] for r in red),
-                  **{mo: {"mean_skipped": round(sum(r[mo]["share"] for r in rows) / max(1, len(rows)), 3), "missed_tests": sum(len(r[mo]["missed"]) for r in red),
+                  **{mo: {"mean_skipped": round(sum(r[mo]["share"] for r in rows) / max(1, len(rows)), 3), "false_green": sum(r[mo]["false_green"] for r in red), "missed_tests": sum(len(r[mo]["missed"]) for r in red),
                           "fixes_with_a_miss": [r["commit"] for r in red if r[mo]["missed"]],
                           "failing_that_are_candidates": sum(r[mo]["failing_that_are_candidates"] for r in red),
                           "median_position_of_first_failure": med([r[mo]["first_failure_at"] for r in red if r[mo]["first_failure_at"]])}

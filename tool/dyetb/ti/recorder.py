@@ -19,6 +19,7 @@ ran. A function that looks at a container or attribute and fills it (`if k not i
 has reached so far in the process. An object changed by one function and read by another is not seen (contract, limits)."""
 import atexit
 import dis
+import gc
 import json
 import os
 import re
@@ -49,12 +50,13 @@ class Recorder:
         self.files, self.funits, self.unit_ids, self.sets, self.ctx = {}, {}, {}, {}, {}
         self.codes, self.memo, self.filled = {}, {}, {}
         self.fired, self.archives = [], {}
+        self.alive, self.types, self.looked, self.look_s = set(), set(), 0, 0.0
         self.edges, self.lazy, self.by_name, self.blobs, self.parts = {}, {}, {}, {}, {}
         self.stack = []
         self.tests, self.reports, self.items = {}, {}, {}
         self.kind = "none"
         self.busy = threading.local()
-        self.cost = 0.0
+        self.cost, self.t0 = 0.0, time.perf_counter()
         self.collected, self.collect_failed = 0, []
         name = "%s-%s-%d.jsonl" % (os.environ.get("DYETB_RECORD_RUN", "run"), self.worker or "main", os.getpid())
         os.makedirs(OUT, exist_ok=True)
@@ -251,7 +253,7 @@ class Recorder:
             for c in codes:
                 if not isinstance(c, str):
                     self.resolve(c)
-        for unit in sorted(self.lazy):
+        for unit in sorted(u for u, cls in self.lazy.items() if cls is None or cls in self.alive or not self.looked):
             ids, data, seen = set(), {}, set(self.parts[unit])
             todo = list(seen)
             while todo:
@@ -267,6 +269,18 @@ class Recorder:
                     todo += more - seen
                     seen |= more
             self.put({"k": "fill", "u": unit, "s": self.set_id(ids), "d": data})
+
+    def look(self):
+        """Between two tests: the project classes that have living instances (they can carry a cache from test to test).
+        As often as 2% of the time so far allows. Nothing is collected: that could change what a test sees."""
+        t = time.perf_counter()
+        if self.looked and self.look_s > 0.02 * (t - self.t0):
+            return
+        for c in {type(o) for o in gc.get_objects()} - self.types:
+            self.types.add(c)
+            self.alive.update(b.__qualname__ for b in c.__mro__ if b is not object)
+        self.looked += 1
+        self.look_s += time.perf_counter() - t
 
     # ---- contexts -------------------------------------------------------------------------------
     def rearm(self):
@@ -361,7 +375,7 @@ class Recorder:
                     self.by_name.setdefault((rel, name.split("#")[0].rsplit(".", 1)[-1]), set()).add(code)
                     self.parts.setdefault(got[0], set()).add(code)
                     if name in fu.lazy():
-                        self.lazy[got[0]] = True
+                        self.lazy[got[0]] = fu.lazy()[name]
             self.codes[code] = got
         return got
 
@@ -599,6 +613,8 @@ def _end_test(nid, ctx, dur):
            "c": R.emit_ctx("", ctx), "w": ["collect:" + nid.split("::", 1)[0]] + R.items.get(nid, [])})
     n = len(R.tests)
     R.tests[nid] = 1
+    if R.lazy:
+        R.look()
     if n % 50 == 0:
         R.fh.flush()
 

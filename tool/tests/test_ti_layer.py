@@ -525,3 +525,33 @@ def test_a_cache_with_a_nested_function_and_a_shard(repo):
     assert r.plan() == {"test_1", "test_2"}
     r.write({"only_b.py": "X = 1\n", "m.py": src.replace("k + 1", "k + 3")})
     assert r.plan() == set()
+
+
+def test_a_cache_on_an_object_counts_only_when_the_object_is_shared(repo):
+    m = """
+        class C:
+            def __init__(self):
+                self._v = None
+            def get(self):
+                if self._v is None:
+                    self._v = self.load()
+                return self._v
+            def load(self):
+                return first() if MODE else second()
+        MODE = 1
+        def first():
+            return 1
+        def second():
+            return 2
+        """
+    t = "import m, pytest\n%sdef test_1(monkeypatch%s):\n    monkeypatch.setattr(m, 'MODE', 0)\n    assert %s.get()\ndef test_2(%s):\n    assert %s.get()\n"
+    r = repo({"m.py": m, "test_own.py": t % ("", "", "m.C()", "", "m.C()"),
+              "sub/test_s.py": t % ("@pytest.fixture(scope='module')\ndef c():\n    return m.C()\n", ", c", "c", "c", "c")})
+    r.record("test_own.py")
+    r.write({"m.py": m.replace("return 2", "return 3")})
+    assert r.plan() == {"test_2"}
+    r.write({"m.py": m})
+    r.record("sub/test_s.py")
+    r.write({"m.py": m.replace("return 2", "return 3")})
+    skip = {s for s in r.plan() and r.full["skip"]}
+    assert "sub/test_s.py::test_2" not in skip
