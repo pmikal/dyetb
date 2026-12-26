@@ -2,7 +2,7 @@
  "command": "measure",
  "contract": "1.0",
  "index": {
-  "bytes": 81920,
+  "bytes": 135168,
   "environments": 1,
   "observations": 4,
   "path": "/repo/.dyetb/index.sqlite",
@@ -16,7 +16,7 @@
   "failures": 2,
   "failures_the_plan_runs": 2,
   "fallback": null,
-  "full_run_seconds": 0.1,
+  "full_run_seconds": 0.0,
   "full_run_tests": 5,
   "missed_deterministic_failures": 0,
   "missed_failures": [],
@@ -27,9 +27,9 @@
  "recording": {
   "complete_runs": 1,
   "note": "time inside the recorder's own hooks; event callbacks are not in it. Compare a run with and without `dyetb record` for the whole overhead",
-  "process_seconds": 0.3,
-  "recorder_seconds": 0.1,
-  "recorder_share": 0.3191,
+  "process_seconds": 0.1,
+  "recorder_seconds": 0.0,
+  "recorder_share": 0.2431,
   "runs": 1,
   "signed_runs": 1,
   "tests": 4

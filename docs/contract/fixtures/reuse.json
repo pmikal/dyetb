@@ -9,9 +9,9 @@
   },
   "candidates": 0,
   "recorded": 4,
-  "recorded_seconds": 0.1,
+  "recorded_seconds": 0.0,
   "run": 3,
-  "seconds": 0.1,
+  "seconds": 0.04,
   "skip": 1,
   "skip_seconds": 0.0
  },
@@ -20,7 +20,7 @@
  "group": "test",
  "head": {
   "dirty": false,
-  "rev": "5a3ac7c3809963f0d90b5f78d93aeebdb27b2f0c",
+  "rev": "0495820fbe2eb059649887d99be2423fcf559177",
   "tree": "9ac54d5ac3507d1f995c5360221b46e84c69dcdf"
  },
  "model": "module",
@@ -28,7 +28,7 @@
  "results": [
   {
    "from": {
-    "rev": "2835a3e835aa238e4918ac488c16e42c470fed41",
+    "rev": "2ce9127d3d7644f8d487c7a4ecb596b1ff53bc96",
     "run": "example-1"
    },
    "id": "tests/test_calc.py::test_lim",
@@ -43,25 +43,6 @@
     "code": "dependency-changed",
     "duration_s": 0.001,
     "failed_before": 0,
-    "id": "tests/test_calc.py::test_add_again",
-    "reasons": [
-     {
-      "change": "changed",
-      "file": "app/calc.py",
-      "unit": "add"
-     }
-    ],
-    "recorded": {
-     "rev": "2835a3e835aa238e4918ac488c16e42c470fed41",
-     "run": "example-1"
-    },
-    "verdict": "affected"
-   },
-   {
-    "candidate": false,
-    "code": "dependency-changed",
-    "duration_s": 0.002,
-    "failed_before": 0,
     "id": "tests/test_calc.py::test_add",
     "reasons": [
      {
@@ -71,7 +52,26 @@
      }
     ],
     "recorded": {
-     "rev": "2835a3e835aa238e4918ac488c16e42c470fed41",
+     "rev": "2ce9127d3d7644f8d487c7a4ecb596b1ff53bc96",
+     "run": "example-1"
+    },
+    "verdict": "affected"
+   },
+   {
+    "candidate": false,
+    "code": "dependency-changed",
+    "duration_s": 0.001,
+    "failed_before": 0,
+    "id": "tests/test_calc.py::test_add_again",
+    "reasons": [
+     {
+      "change": "changed",
+      "file": "app/calc.py",
+      "unit": "add"
+     }
+    ],
+    "recorded": {
+     "rev": "2ce9127d3d7644f8d487c7a4ecb596b1ff53bc96",
      "run": "example-1"
     },
     "verdict": "affected"
@@ -79,7 +79,7 @@
    {
     "candidate": false,
     "code": "unseen-input",
-    "duration_s": 0.07,
+    "duration_s": 0.034,
     "failed_before": 0,
     "id": "tests/test_time.py::test_child",
     "reasons": [
@@ -89,7 +89,7 @@
      }
     ],
     "recorded": {
-     "rev": "2835a3e835aa238e4918ac488c16e42c470fed41",
+     "rev": "2ce9127d3d7644f8d487c7a4ecb596b1ff53bc96",
      "run": "example-1"
     },
     "verdict": "unknown"

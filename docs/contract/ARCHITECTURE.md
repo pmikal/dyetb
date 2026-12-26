@@ -18,8 +18,9 @@ Hashes are over tokens, so comments and formatting do not count. Function level 
 
 - code that ran in its setup, call and teardown;
 - code that ran in the fixtures of wider scope that it uses, in their setup and their teardown;
-- import-time code of the modules its file can reach through imports, and of its `conftest.py` files;
-- code that filled shared state it reads. A value computed once per process is computed in the first test that needs it, so what *that* function reached counts for every later test that can see the value. Three forms are recognised: functions memoized by a decorator, functions that assign module globals, and functions that look at a container or attribute and do work only when it is empty (`if k not in self.cache: ...`). When the cache is an attribute that each instance makes for itself, this applies only to classes seen to have living instances between tests;
+- import-time code of the modules its file can reach through imports, and of its `conftest.py` files, with every function, file and variable that code used while it ran (`X = load()`). This is kept per module, so it counts for every test that has the module, whichever test file imported it first;
+- code that `conftest.py` hooks ran before and between tests: it counts for every test of the session;
+- code that filled shared state it reads. A value computed once per process is computed in the first test that needs it, so what *that* function reached counts for every later test that can see the value. These forms are recognised: functions memoized by a decorator, functions that assign module globals, functions that look at a container or attribute and do work only when it is empty (`if k not in self.cache: ...`), also through a local name (`d = self.cache`), and functions that leave the filling to a function they call (`if not TABLE: load()`), when a function of the same file is seen to write what was checked or it is handed over as an argument. What a call makes for itself is not shared, unless an inner function that is handed out keeps it. When the cache is an attribute of an instance, it counts only for tests that used an instance made before they began;
 - files it opened and folders it listed inside the repository; files that git ignores included;
 - the pytest and dependency configuration, the interpreter, installed packages and pytest options.
 
@@ -28,11 +29,15 @@ Hashes are over tokens, so comments and formatting do not count. Function level 
 A change to a module's import-time code would affect every test that imports it. Under `--model names` the changed bindings are worked out, and a test is affected when code it ran, or import-time code it reaches, names one of them.
 Names spread through assignments, base classes, decorators and import aliases. If the change is anything but a plain binding (an unknown decorator or call, a possibly registering base class, a star import, a new import of a project module), the whole module counts, as under `module`.
 
+## Checks that use the index
+
+`dyetb check` may use an old index, because there it only orders the tests: a detection is confirmed by running it again, with and without the break. An index settles more than order only when it is current for the tree, environment and options; then a surviving break can be called `survived_complete`: every test that the recorded dependencies cannot rule out was run. That claim has the limits below.
+
 ## Known limits
 
 These can make `select` skip a test that would fail:
 
-1. Shared objects changed by one function and read by *another* (a module-level list one test fills and the next one reads). Caches filled and read in one function are recognised by their form.
+1. Shared objects changed by one function and read by *another* (a module-level list one test fills and the next one reads). The forms above are recognised; a cache filled by a function in another file, reached only through a plain call, is not.
 2. Existence checks (`os.path.exists`, `stat`) made inside libraries. In project code they are recognised by name.
 3. Behaviour that depends on line numbers, source text read without `open`, or on a module being enumerated by a library.
 4. Failures that only follow from another test's failure or from the order of tests. The other test is then run and the change is still red, but the list of failures can be shorter than in a full run.

@@ -6,7 +6,7 @@
   "files": 1,
   "incomplete": 0,
   "merged": 1,
-  "seconds": 0.11,
+  "seconds": 0.15,
   "tests": 4,
   "unreadable": 0
  },
@@ -21,7 +21,7 @@
   }
  ],
  "index": {
-  "bytes": 81920,
+  "bytes": 135168,
   "environments": 1,
   "observations": 4,
   "path": "/repo/.dyetb/index.sqlite",
