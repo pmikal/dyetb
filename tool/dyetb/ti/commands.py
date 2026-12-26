@@ -226,7 +226,7 @@ def plan(a):
         r, f, fl, d, lf = stat[n]
         todo.append({"id": n, "verdict": v["verdict"], "code": v["code"], "reasons": v["reasons"], "candidate": n in cand,
                      "recorded": v["recorded"], "duration_s": round(d, 3), "failed_before": f})
-    todo.sort(key=lambda t: (t["code"] != "last-outcome-failed", not t["candidate"], t["verdict"] != "affected",
+    todo.sort(key=lambda t: (t["code"] != "last-outcome-failed", not t["candidate"], -cand.get(t["id"], 0), t["verdict"] != "affected",
                              -min(1.0, t["failed_before"] / max(1, stat[t["id"]][0])), t["duration_s"], t["id"]))
     skip = sorted(n for n, v in got.items() if v["verdict"] == "unaffected")
     known = {n.split("::", 1)[0] for n in got}
@@ -254,7 +254,8 @@ def plan(a):
 
 def _candidates(imp, root, base):
     """Tests whose own recorded code holds a function (by name, whatever version was recorded) that the change
-    touches: positive evidence only."""
+    touches: positive evidence only. The value ranks them: a changed function that few tests run says more than one
+    that all run."""
     old, touched = Tree(root, base), set()
     for p in set(old.blobs) | set(imp.tree.blobs):
         if p.endswith(".py") and old.blobs.get(p) != imp.tree.blobs.get(p):
@@ -262,13 +263,17 @@ def _candidates(imp, root, base):
             ua, ub = (a.units if a else {}), (b.units if b else {})
             touched |= {(p, n) for n in ua.keys() | ub.keys() if ua.get(n) != ub.get(n)}
     ids = {i for i, (p, n, _, _) in imp.unit.items() if (p, n) in touched}
-    ok, out = {}, {}
+    memo, hits = {}, {}
     for n, own in imp.db.execute("SELECT t.n, o.own FROM obs o JOIN test t ON t.id=o.test"):
-        if own not in ok:
-            ok[own] = bool(imp.set(own)[0] & ids)
-        if ok[own]:
-            out[n] = True
-    return out
+        if own not in memo:
+            memo[own] = {imp.unit[i][:2] for i in imp.set(own)[0] & ids}
+        if memo[own]:
+            hits.setdefault(n, set()).update(memo[own])
+    users = {}
+    for us in hits.values():
+        for u in us:
+            users[u] = users.get(u, 0) + 1
+    return {n: sum(1 / users[u] for u in us) for n, us in hits.items()}
 
 
 # ---- measure --------------------------------------------------------------------------------------

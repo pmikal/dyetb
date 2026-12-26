@@ -259,7 +259,8 @@ def _specs(source):
             out.append([id(node) in top, None, 0, [a.name for a in node.names]])
         elif isinstance(node, ast.ImportFrom):
             out.append([id(node) in top, node.module, node.level, [a.name for a in node.names]])
-    _dynamic(tree, top, out)
+    if "import_module" in source or "__import__" in source:       # most files: nothing to look for
+        _dynamic(tree, top, out)
     return out
 
 
