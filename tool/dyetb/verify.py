@@ -123,6 +123,35 @@ def _one(ws, task, test, deadline, out):
     return VERIFIED, dict(rec, verdict="verified", why="passed on the current code and failed with the break, %d times each" % RUNS)
 
 
+def _class(rec):
+    """The result class (indexed.py) of one verified task."""
+    v = rec["verdict"]
+    if v == "verified":
+        return "detected_by_proposed"
+    if v == "budget ran out":
+        return "inconclusive"
+    if v == "not verified":     # it ran with the break and passed, or it is not a usable test
+        return "survived_subset" if rec["half"] == "break" and any(x["code"] == "break" and not x["failed"] for x in rec["runs"]) else "flaky_or_invalid"
+    return "inconclusive" if v == "could not run" else None
+
+
+def _evidence(root, tasks_dir, results):
+    """Verified detections, for the next index, when recordings are kept in this repository."""
+    recs = os.path.join(root, ".dyetb", "records")
+    rows = []
+    if os.path.isdir(recs):
+        from .ti import breaks as tib
+        ev = tib.Evidence(None, root)
+        for r in results:
+            if r.get("class") == "detected_by_proposed":
+                u = ev.unit(r["file"], r["line"])
+                rows.append({"id": r["id"], "file": r["file"], "line": r["line"], "unit": u, "hash": ev.file_units(r["file"]).units.get(u),
+                             "operator": T.load(tasks_dir, r["id"])["break"]["operator"], "class": r["class"], "detected": r["caught_by"],
+                             "confirmed": r["caught_by"], "passed": sorted(set(r["runs"][-1]["tests"]) - set(r["caught_by"]))})
+        if rows:
+            tib.write(recs, "verify", root, rows)
+
+
 def _print_one(rec, out):
     p = lambda *a: print(*a, file=out)
     head = "%s %s (%s:%d) with %s" % (rec["verdict"], rec["id"], rec["file"], rec["line"], rec["test"])
@@ -146,6 +175,12 @@ def run_verify(root, fid=None, test=None, tasks_dir=T.DEFAULT_DIR, budget_s=120.
            "results": []}
 
     def done(code, msg=None):
+        for r in rep["results"]:
+            r["class"] = _class(r)
+        try:
+            _evidence(root, tasks_dir, rep["results"])
+        except (OSError, ValueError, KeyError) as e:
+            rep["evidence_error"] = str(e)
         rep["timing"] = {"total_s": round(time.perf_counter() - t_start, 3)}
         rep["exit"] = code
         if msg:

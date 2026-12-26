@@ -47,6 +47,9 @@ def judge(run, tests):
     if killers:
         how = "error" if all(run.tests[k]["outcome"] == "error" for k in killers) else "fail"
         return "caught", killers, how
+    gone = [t for t in tests if t not in run.tests]
+    if gone and run.returncode not in (0, None):    # with -x, one file the break keeps from being imported ends the run before any test
+        return "caught", ["<not run: %d>" % len(gone)], "tests could not be collected" if run.collect_failed else "pytest stopped before all tests ran"
     return "survived", [], ""
 
 

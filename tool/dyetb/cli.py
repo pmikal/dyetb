@@ -62,6 +62,9 @@ def main(argv=None):
                         "(minutes, or with a unit: 30s, 5m; default: 2%% of the budget, 1 s to 30 s, as before)")
     c.add_argument("--tasks", dest="tasks_dir", metavar="DIR",
                    help="agent mode: write one task per finding (DIR/<id>.md and .json) for `dyetb verify`")
+    c.add_argument("--index", metavar="PATH", help="index of recorded test runs (dyetb record, dyetb merge): tests that ran the changed functions "
+                   "before are tried first (default: .dyetb/index.sqlite when it is there)")
+    c.add_argument("--no-index", action="store_true", help="do not use an index")
     c.add_argument("--x-lazy-screen", action="store_true", help=argparse.SUPPRESS)       # experimental, off by default
     c.add_argument("--x-ordered-widen", action="store_true", help=argparse.SUPPRESS)     # experimental, off by default
     c.add_argument("--x-no-cross-commit", action="store_true", help=argparse.SUPPRESS)   # no cross-commit cache: map changed files only
@@ -183,7 +186,7 @@ def _dispatch(a):
                          cache_dir=a.cache_dir, use_cache=not a.no_cache, coverage_data=a.coverage_data,
                          quiet=a.quiet, lazy_screen=a.x_lazy_screen, cross_commit=not a.x_no_cross_commit, ordered_widen=a.x_ordered_widen,
                          tasks_dir=a.tasks_dir, jobs=a.jobs, stop_before_s=a.stop_before, map_share=a.map_share,
-                         test_timeout=a.test_timeout)
+                         test_timeout=a.test_timeout, index=a.index, use_index=not a.no_index)
     if a.cmd == "verify":
         from .verify import run_verify
         if a.all_dir is not None:

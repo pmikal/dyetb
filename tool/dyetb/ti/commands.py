@@ -1,4 +1,4 @@
-"""dyetb record, merge, select, reuse, measure. The JSON is the contract (docs/contract/)."""
+"""dyetb record, merge, select, reuse, measure, report. The JSON is the contract (docs/contract/)."""
 import glob
 import gzip
 import hashlib
@@ -57,6 +57,8 @@ def add_parsers(sub):
     q.add_argument("--plan", help="a plan made before a full run")
     q.add_argument("--records", nargs="*", help="the record files of that full run")
     common(q)
+    from . import effect
+    effect.add_parser(sub, index_path)
 
 
 def run(a):
