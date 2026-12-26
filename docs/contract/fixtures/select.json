@@ -9,9 +9,9 @@
   },
   "candidates": 2,
   "recorded": 4,
-  "recorded_seconds": 0.0,
+  "recorded_seconds": 0.1,
   "run": 3,
-  "seconds": 0.03,
+  "seconds": 0.05,
   "skip": 1,
   "skip_seconds": 0.0
  },
@@ -20,7 +20,7 @@
  "group": "test",
  "head": {
   "dirty": false,
-  "rev": "0495820fbe2eb059649887d99be2423fcf559177",
+  "rev": "74bf1d62fe71606802c5ee917289ef2d9ebf7341",
   "tree": "9ac54d5ac3507d1f995c5360221b46e84c69dcdf"
  },
  "model": "names",
@@ -28,25 +28,6 @@
  "run": {
   "everything_not_in_skip": true,
   "tests": [
-   {
-    "candidate": true,
-    "code": "dependency-changed",
-    "duration_s": 0.001,
-    "failed_before": 0,
-    "id": "tests/test_calc.py::test_add",
-    "reasons": [
-     {
-      "change": "changed",
-      "file": "app/calc.py",
-      "unit": "add"
-     }
-    ],
-    "recorded": {
-     "rev": "2ce9127d3d7644f8d487c7a4ecb596b1ff53bc96",
-     "run": "example-1"
-    },
-    "verdict": "affected"
-   },
    {
     "candidate": true,
     "code": "dependency-changed",
@@ -61,7 +42,26 @@
      }
     ],
     "recorded": {
-     "rev": "2ce9127d3d7644f8d487c7a4ecb596b1ff53bc96",
+     "rev": "7d13943ac9ec797b4463df1808d0028fcc5b1f47",
+     "run": "example-1"
+    },
+    "verdict": "affected"
+   },
+   {
+    "candidate": true,
+    "code": "dependency-changed",
+    "duration_s": 0.002,
+    "failed_before": 0,
+    "id": "tests/test_calc.py::test_add",
+    "reasons": [
+     {
+      "change": "changed",
+      "file": "app/calc.py",
+      "unit": "add"
+     }
+    ],
+    "recorded": {
+     "rev": "7d13943ac9ec797b4463df1808d0028fcc5b1f47",
      "run": "example-1"
     },
     "verdict": "affected"
@@ -69,7 +69,7 @@
    {
     "candidate": false,
     "code": "unseen-input",
-    "duration_s": 0.034,
+    "duration_s": 0.057,
     "failed_before": 0,
     "id": "tests/test_time.py::test_child",
     "reasons": [
@@ -79,7 +79,7 @@
      }
     ],
     "recorded": {
-     "rev": "2ce9127d3d7644f8d487c7a4ecb596b1ff53bc96",
+     "rev": "7d13943ac9ec797b4463df1808d0028fcc5b1f47",
      "run": "example-1"
     },
     "verdict": "unknown"
