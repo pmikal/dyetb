@@ -746,3 +746,28 @@ def test_a_library_that_starts_a_process_when_imported(repo, tmp_path):
               "test_b.py": "import own\ndef test_b():\n    pass\n", "test_c.py": "import somelib\ndef test_c():\n    somelib.go()\n"})
     r.record(env={"PYTHONPATH": TOOL + os.pathsep + str(lib)})
     assert r.plan(env={"PYTHONPATH": TOOL + os.pathsep + str(lib)}) == {"test_a"}
+
+
+def test_imports_inside_functions_count_for_the_tests_that_run_them(repo):
+    r = repo({"conftest.py": "import core\n", "core.py": "def load():\n    import plug\n    return plug.name()\ndef other():\n    import importlib\n    return importlib.import_module('dyn').V\n",
+              "plug.py": "import deep\nKIND = make = 'a'\ndef name():\n    return KIND + deep.tail()\n", "deep.py": "def tail():\n    from last import END\n    return END\n",
+              "last.py": "def build():\n    return 'z'\nEND = build()\n", "dyn.py": "V = 1\n", "test_a.py": """
+        import core
+        def test_load():
+            assert core.load() == "az"
+        def test_load_again():
+            assert core.load() == "az"
+        def test_other():
+            assert core.other() == 1
+        def test_none():
+            pass
+        """})
+    for model in ("module", "names"):
+        r.record()
+        assert r.plan("select", "--model", model) == {"test_load", "test_load_again", "test_other", "test_none"}
+        for f, new, skip in (("plug.py", "import deep\nprint()\nKIND = make = 'a'\ndef name():\n    return KIND + deep.tail()\n", {"test_other", "test_none"}),
+                             ("last.py", "def build():\n    return 'y'\nEND = build()\n", {"test_other", "test_none"}),
+                             ("dyn.py", "print()\nV = 1\n", {"test_load", "test_load_again", "test_none"})):
+            r.write({f: new})
+            assert r.plan("select", "--model", model) == skip, (model, f)
+            r.git("checkout", "-q", ".")

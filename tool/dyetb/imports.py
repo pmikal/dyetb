@@ -169,7 +169,7 @@ def _parametrized(fn, env):
     return out
 
 
-def _dynamic(tree, top, out):
+def _dynamic(tree, top, out, lines):
     """Imports by name: importlib.import_module(name[, package]) and __import__(name). A name read from
     the source becomes an ordinary spec; any other is [top_level, prefix, -1, [line, anchored]] (level -1:
     unresolved; prefix: the known start of the name, maybe relative; anchored: relative to this module)."""
@@ -204,6 +204,7 @@ def _dynamic(tree, top, out):
         for c in ast.iter_child_nodes(node):
             visit(c, env)
     visit(tree, module_env)
+    last = 0
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or not node.args:
             continue
@@ -211,6 +212,8 @@ def _dynamic(tree, top, out):
         name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else None
         if name not in ("import_module", "__import__"):
             continue
+        lines += [last] * (len(out) - len(lines))
+        last = node.lineno
         env = {k: v[1] for k, v in calls.get(id(node), module_env).items() if v[0] == "strs"}
         vals, prefix = _strings(node.args[0], env)
         anchor = None           # import_module(".x", package): relative names need the package
@@ -245,22 +248,26 @@ def _dynamic(tree, top, out):
                     out.append([t, v, -1, [node.lineno, False]])
             elif v:
                 out.append([t, None, 0, [v]])
+    lines += [last] * (len(out) - len(lines))
 
 
-def _specs(source, tree=None):
+def _specs(source, tree=None, lines=None):
     """The import statements of a module, before resolving them: [top_level, module or None,
     level, names]. top_level: run when the module is imported (outside function bodies). Imports by
-    name are included (_dynamic); level -1 marks one whose name is not known."""
+    name are included (_dynamic); level -1 marks one whose name is not known.
+    lines: a list that gets the line of each."""
     tree = tree or ast.parse(source)
     top = {id(n) for n in _module_level(tree)}
-    out = []
+    out, lines = [], [] if lines is None else lines
     for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            lines.append(node.lineno)
         if isinstance(node, ast.Import):
             out.append([id(node) in top, None, 0, [a.name for a in node.names]])
         elif isinstance(node, ast.ImportFrom):
             out.append([id(node) in top, node.module, node.level, [a.name for a in node.names]])
     if "import_module" in source or "__import__" in source:       # most files: nothing to look for
-        _dynamic(tree, top, out)
+        _dynamic(tree, top, out, lines)
     return out
 
 
@@ -399,8 +406,9 @@ class ImportGraph:
                 out.add(f)
         return out
 
-    def _imports_of(self, rel, top_only=False):
-        specs = self._specs.get(rel)
+    def _imports_of(self, rel, top_only=False, specs=None):
+        """specs: these import statements of the file alone."""
+        specs = self._specs.get(rel) if specs is None else specs
         if specs is None:
             specs = self._specs[rel] = self._read(rel)
         own = self.file_to_mods.get(rel) or [""]

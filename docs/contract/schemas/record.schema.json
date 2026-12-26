@@ -316,6 +316,46 @@
   {
    "properties": {
     "k": {
+     "const": "imp"
+    },
+    "u": {
+     "type": "integer",
+     "description": "a function with import statements in its body"
+    },
+    "s": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "units those imports run, with the functions these ran; they count for every test that ran the function"
+    },
+    "d": {
+     "type": "object",
+     "description": "data files read while they were imported"
+    },
+    "e": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "x": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "k",
+    "u",
+    "s",
+    "d",
+    "e",
+    "x"
+   ]
+  },
+  {
+   "properties": {
+    "k": {
      "const": "end"
     },
     "tests": {

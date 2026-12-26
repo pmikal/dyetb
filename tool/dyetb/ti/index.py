@@ -127,7 +127,7 @@ class Index:
                     self.db.execute("UPDATE run SET trust='signed' WHERE id=?", (old[0],))
             return {"file": path, "status": "duplicate", "tests": 0}
         head, end, bad = None, None, 0
-        files, units, sets, ctxs, tests, mods, fills = {}, {}, {}, {}, [], {}, {}
+        files, units, sets, ctxs, tests, mods, fills, imps = {}, {}, {}, {}, [], {}, {}, {}
         for d in _lines(path):
             if d is None:
                 bad += 1
@@ -157,6 +157,8 @@ class Index:
                 tests.append(d)
             elif k == "fill":
                 fills[d["u"]] = (set(sets[d["s"]]), d["d"], set(d["e"]), set(d["x"]))
+            elif k == "imp":
+                imps[d["u"]] = (set(sets[d["s"]]), d["d"], set(d["e"]), set(d["x"]))
             elif k == "mods":
                 mods[d["f"]] = d
             elif k == "end":
@@ -194,6 +196,21 @@ class Index:
             out = {x for n, c in ctxs.items() if isinstance(n, str) and (n == "process" or n.startswith("collect:")) for x in sets[c["s"]]}
             if "process" in ctxs:       # written last: without it, what ran outside the tests is not known
                 self.db.execute("INSERT OR REPLACE INTO outside VALUES(?,?)", (run, pack({uid[x] for x in out if units[x][1] != MODULE})))
+            closed = {}
+
+            def imported(ids):
+                """What the functions among `ids` import when they run, and the functions that ran in those imports, and so on."""
+                got, todo = set(), list(ids & imps.keys())
+                while todo:
+                    u = todo.pop()
+                    if u not in got:
+                        got.add(u)
+                        todo += (imps[u][0] & imps.keys()) - got
+                k_ = frozenset(got)
+                if k_ not in closed:
+                    closed[k_] = (set().union(*(imps[u][0] for u in got)), {p: b for u in got for p, b in imps[u][1].items()},
+                                  set().union(*(imps[u][2] for u in got)), set().union(*(imps[u][3] for u in got)))
+                return closed[k_]
             for t in tests:
                 own = ctxs.get(t["c"])
                 f = t["n"].split("::", 1)[0]
@@ -224,12 +241,17 @@ class Index:
                         fl.update(mods[f]["x"])
                     else:
                         miss = True
-                    cache[ck] = (real(ids), data, ev, fl, dirs, miss)
+                    more = imported(ids)
+                    ids |= more[0]
+                    cache[ck] = (real(ids), {**more[1], **data}, ev | more[2], fl | more[3], dirs, miss)
                 sh, data, ev, fl, dirs, miss = cache[ck]
                 mine, z = set(sets[own["s"]]), tuple(x for x in own.get("z", ()) if x in fills)
                 for x in z:     # a cache found full: what filled it ran in another test
                     mine |= fills[x][0]
                     data, ev, fl = {**fills[x][1], **data}, ev | fills[x][2], fl | fills[x][3]
+                more = imported(mine)
+                mine |= more[0]
+                data, ev, fl = {**more[1], **data}, ev | more[2], fl | more[3]
                 aux = json.dumps({"d": {**data, **own["d"]}, "e": sorted(ev | set(own["e"])), "x": sorted(fl | set(own["x"])),
                                   "l": sorted(dirs | set(own["l"]))}, sort_keys=True, separators=(",", ":"))
                 aid = self.one("aux", "sha", hashlib.sha256(aux.encode()).digest()[:16], json=aux)

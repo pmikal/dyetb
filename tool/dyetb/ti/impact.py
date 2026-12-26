@@ -39,22 +39,65 @@ def _last(n):
     return n.attr if isinstance(n, ast.Attribute) else n.id if isinstance(n, ast.Name) else "?"
 
 
-def _acts(n, registering):
+# standard library modules whose functions and classes only compute a value when called
+PURE_MODULES = {"ipaddress", "re", "math", "cmath", "decimal", "fractions", "datetime", "string", "struct", "operator", "itertools", "functools", "collections",
+                "textwrap", "uuid", "base64", "binascii", "hashlib", "statistics", "numbers", "enum", "dataclasses", "typing", "types", "json", "calendar", "pathlib",
+                "html", "colorsys", "unicodedata", "fnmatch", "keyword", "heapq", "bisect", "graphlib", "zoneinfo", "urllib.parse", "contextvars", "time"}
+
+
+def _pure_names(tree):
+    """(module names, function names) by which a file knows PURE_MODULES. A name it also binds otherwise is left out."""
+    mods, funcs, bound = {}, set(), set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name in PURE_MODULES:
+                    mods[a.asname or a.name] = a.name
+                else:
+                    bound.add(a.asname or a.name.split(".")[0])
+        elif isinstance(n, ast.ImportFrom):
+            for a in n.names:
+                k = a.asname or a.name
+                if n.module in PURE_MODULES and not n.level:
+                    funcs.add(k)
+                elif n.module == "urllib" and a.name == "parse" and not n.level:
+                    mods[k] = "urllib.parse"
+                else:
+                    bound.add(k)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(n.name)
+        elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            bound.add(n.id)
+        elif isinstance(n, ast.arg):
+            bound.add(n.arg)
+    return {m for m in mods if m.split(".")[0] not in bound}, funcs - bound
+
+
+def _pure_call(x, known):
+    if _last(x) in PURE:
+        return True
+    f = x.func
+    if isinstance(f, ast.Name):
+        return f.id in known[1]
+    return isinstance(f, ast.Attribute) and (ast.unparse(f.value) in known[0] or isinstance(f.value, ast.Name) and f.value.id in known[1])
+
+
+def _acts(n, registering, known=((), ())):
     """An import-time definition that can do more than bind its name: an unknown decorator, a call, a base
     class that may register its subclasses."""
     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return any(_last(d) not in PURE for d in n.decorator_list) or any(
-            isinstance(x, ast.Call) and _last(x) not in PURE for x in ast.walk(n.args))
+            isinstance(x, ast.Call) and not _pure_call(x, known) for x in ast.walk(n.args))
     if isinstance(n, ast.ClassDef):
         return bool(n.keywords) or any(_last(d) not in PURE for d in n.decorator_list) or any(
             not (_last(b) in PURE_BASES or _last(b).endswith(("Error", "Exception"))) and (registering or isinstance(b, ast.Call)) for b in n.bases)
-    return any(isinstance(x, (ast.Call, ast.NamedExpr, ast.Await)) and (not isinstance(x, ast.Call) or _last(x) not in PURE) for x in ast.walk(n))
+    return any(isinstance(x, (ast.Call, ast.NamedExpr, ast.Await)) and (not isinstance(x, ast.Call) or not _pure_call(x, known)) for x in ast.walk(n))
 
 
 def bindings(fu, registering=True):
     """{name: hash} of a module's import-time statements, and the hashes of those that bind no simple name."""
     from .units import _h
-    out, opaque = {}, []
+    out, opaque, known = {}, [], _pure_names(fu.tree)
 
     def sig(n):
         return ast.dump(n)
@@ -64,7 +107,7 @@ def bindings(fu, registering=True):
         return _h([str(c)])
 
     def add(name, h, n=None):
-        if n is not None and _acts(n, registering):     # its effect may reach beyond its name
+        if n is not None and _acts(n, registering, known):     # its effect may reach beyond its name
             opaque.append(_h([name, h]))
         out[name] = _h([out.get(name, ""), h])
 
@@ -290,7 +333,7 @@ class Impact:
             nm = self.names.get(i) if i in self.names else None
             if i in self.refine and nm is not None:
                 units, opaque = nm
-                hit = (a & units) or (b & opaque) or (b & units and self._shared_runs(b & units))
+                hit = any(self.unit[k][1] != MODULE for k in a & units) or ((a | b) & opaque) or (b & units and self._shared_runs(b & units))
                 if not hit:
                     continue
                 w = dict(self.why[i], names=sorted(self.refine[i])[:5], change="names used by code the test ran")

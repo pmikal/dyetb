@@ -494,15 +494,19 @@ class Recorder:
             self.put({"k": "file", "i": fu.id, "p": rel, "b": fu.blob})
         return fu
 
-    def specs(self, rel):
-        """The import statements of a file, or None if there is no such file."""
+    def source(self, rel):
+        """The FileUnits of a file, without writing it to the record; None if there is no such file."""
         if rel in self.funits:
-            return self.funits[rel].specs()
+            return self.funits[rel]
         try:
             with open(self.root + rel, "rb") as fh:
-                return self.parsed.get(fh.read()).specs()
+                return self.parsed.get(fh.read())
         except OSError:
             return None
+
+    def specs(self, rel):
+        fu = self.source(rel)
+        return None if fu is None else fu.specs()
 
     def unit(self, rel, name):
         key = (rel, name)

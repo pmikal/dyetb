@@ -193,8 +193,15 @@ class FileUnits:
         """The file's import statements, as imports.ImportGraph wants them."""
         if not hasattr(self, "_specs"):
             from ..imports import _specs
-            self._specs = _specs(self.text, self.tree) if self.tree else []
+            lines = []
+            self._specs = _specs(self.text, self.tree, lines) if self.tree else []
+            self._where = [MODULE if s[0] else self.at(n) for s, n in zip(self._specs, lines)]
         return self._specs
+
+    def where(self):
+        """For each of specs(): the unit that runs it, "<module>" when it runs at import."""
+        self.specs()
+        return self._where
 
     def referring(self, names):
         """The units whose text holds one of `names` as a word, in code, strings or comments."""
@@ -420,7 +427,7 @@ def _fills(fn, own_attrs=(), writes=None):
 class ParseCache:
     """What the recorder needs of a source file, by content (git blob id), kept between runs: reading it from the source is
     a large part of the cost of recording. Written by one version of these rules on one Python version, else not used."""
-    KEYS = ("units", "spans", "ok", "_lazy", "_bases", "_memo", "_specs")
+    KEYS = ("units", "spans", "ok", "_lazy", "_bases", "_memo", "_specs", "_where")
     MOST = 20000
 
     def __init__(self, path):
@@ -470,7 +477,7 @@ class ParseCache:
         """Other processes of the run (xdist workers) may have written since: keep theirs."""
         if not self.new:
             return
-        out = {b: [fu.units, fu.spans, fu.ok, fu.lazy(), fu.bases(), sorted(fu.memoized()), fu.specs()] for b, fu in self.used.items()}
+        out = {b: [fu.units, fu.spans, fu.ok, fu.lazy(), fu.bases(), sorted(fu.memoized()), fu.specs(), fu.where()] for b, fu in self.used.items()}
         keep = {**self.old, **self._load()}
         if len(keep) + len(out) <= self.MOST:
             out = {**keep, **out}

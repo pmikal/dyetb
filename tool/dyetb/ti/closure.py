@@ -1,7 +1,7 @@
-"""Module-level dependencies of each test file: the project files its import can run (its static import
-closure, imports inside functions included, and the conftest.py files over it with theirs), and the modules
-this process loaded that no such closure explains (imported by name, by a plugin): every test of the process
-may depend on those."""
+"""Module-level dependencies of each test file: the project files its import runs (its static import closure
+and that of the conftest.py files over it), and the modules this process loaded that no import statement explains
+(imported by name, by a plugin): every test of the process may depend on those. An import inside a function
+counts only for the tests that ran the function: one `imp` line per such function."""
 import os
 import sys
 
@@ -39,28 +39,37 @@ def module_deps(r):
                                             for p in over(t) if os.path.isfile(r.root + p)}
     g = ImportGraph(root, sorted(dirs), only=files,
                     parsed=r.specs)
+    top, inner = {}, {}         # file -> files its import runs; (file, function) -> files its call imports
+    for rel in g.edges:
+        fu, by = r.source(rel), {}
+        for spec, u in zip(fu.specs(), fu.where()) if fu is not None else ():
+            by.setdefault(u, []).append(spec)
+        top[rel] = g._imports_of(rel, specs=by.pop(MODULE, []))
+        for u, specs in by.items():
+            inner[(rel, u)] = g._imports_of(rel, specs=specs)
     memo = {}
 
-    def forward(rel):
-        if rel not in memo:
+    def forward(rel, edges=top):
+        if (rel, edges is top) not in memo:
             seen, todo = {rel}, [rel]
             while todo:
-                for b in g.edges.get(todo.pop(), ()):
+                for b in edges.get(todo.pop(), ()):
                     if b not in seen:
                         seen.add(b)
                         todo.append(b)
-            memo[rel] = seen
-        return memo[rel]
+            memo[(rel, edges is top)] = seen
+        return memo[(rel, edges is top)]
     explained, own = set(), {}
     for t in tests:
         deps = set(forward(t))
+        explained |= forward(t, g.edges)
         for p in over(t):
             if p in g.edges:
                 deps |= forward(p)
+                explained |= forward(p, g.edges)
         own[t] = deps & loaded      # a module not loaded in this process had no effect on it
-        explained |= deps
     for t in others:
-        explained |= forward(t)
+        explained |= forward(t, g.edges)
     orphan = loaded - explained
     # what importing a module ran beyond its own statements (`X = load()`): whichever test file imported it first, every
     # test that has the module depends on that
@@ -75,12 +84,19 @@ def module_deps(r):
             if got is not None and (got[5] == MODULE or got[5].startswith("pytest_")):
                 roots.setdefault(got[4], set()).add(code)
         ran = {rel: r.reach(codes) for rel, codes in roots.items()}
-    for t, deps in own.items():
-        ids, d, e, x = {r.unit(m, MODULE) for m in deps | orphan}, {}, set(), set()
-        for m in (deps | orphan) & ran.keys():
+
+    def put(line, deps):
+        ids, d, e, x = {r.unit(m, MODULE) for m in deps}, {}, set(), set()
+        for m in deps & ran.keys():
             more, facts = ran[m]
             ids |= more
             d.update(facts["d"])
             e |= facts["e"]
             x |= facts["x"]
-        r.put({"k": "mods", "f": t, "s": r.set_id(ids), "orphans": len(orphan), "d": d, "e": sorted(e), "x": sorted(x)})
+        r.put({**line, "s": r.set_id(ids), "d": d, "e": sorted(e), "x": sorted(x)})
+    for t, deps in own.items():
+        put({"k": "mods", "f": t, "orphans": len(orphan)}, deps | orphan)
+    for (rel, u), to in inner.items():
+        deps = set().union(*(forward(p) for p in to)) & loaded
+        if deps and (rel, u) in r.unit_ids:     # else no test ran it
+            put({"k": "imp", "u": r.unit_ids[(rel, u)]}, deps)
