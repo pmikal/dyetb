@@ -247,11 +247,11 @@ def _dynamic(tree, top, out):
                 out.append([t, None, 0, [v]])
 
 
-def _specs(source):
+def _specs(source, tree=None):
     """The import statements of a module, before resolving them: [top_level, module or None,
     level, names]. top_level: run when the module is imported (outside function bodies). Imports by
     name are included (_dynamic); level -1 marks one whose name is not known."""
-    tree = ast.parse(source)
+    tree = tree or ast.parse(source)
     top = {id(n) for n in _module_level(tree)}
     out = []
     for node in ast.walk(tree):
@@ -301,13 +301,14 @@ class SpecStore:
 
 
 class ImportGraph:
-    def __init__(self, root, import_dirs=("",), store=None, deadline=None, only=None):
+    def __init__(self, root, import_dirs=("",), store=None, deadline=None, only=None, parsed=None):
         """root: the copy. import_dirs: folders (relative) that are on sys.path ("" = root).
         store: a SpecStore, so files parsed on an earlier run are not parsed again.
-        deadline: raises budget.BudgetEnded when it passes while files are read. only: look at these files alone."""
+        deadline: raises budget.BudgetEnded when it passes while files are read. only: look at these files alone.
+        parsed: a function from a path to (source, syntax tree) or None, for files already parsed elsewhere."""
         from . import budget
         self.root = root
-        self.store = store
+        self.store, self.known = store, parsed
         self.files = list(_py_files(root)) if only is None else sorted(only)
         self.sha = {}
         self.parsed = self.reused = 0
@@ -353,6 +354,9 @@ class ImportGraph:
             store.save(keep=set(self.sha.values()))
 
     def _read(self, rel):
+        have = self.known(rel) if self.known is not None else None
+        if have is not None:
+            return _specs(*have)
         try:
             with open(os.path.join(self.root, rel), "rb") as fh:
                 raw = fh.read()
