@@ -555,3 +555,42 @@ def test_a_cache_on_an_object_counts_only_when_the_object_is_shared(repo):
     r.write({"m.py": m.replace("return 2", "return 3")})
     skip = {s for s in r.plan() and r.full["skip"]}
     assert "sub/test_s.py::test_2" not in skip
+
+
+def test_which_functions_count_as_caches():
+    sys.path.insert(0, TOOL)
+    from dyetb.ti.units import FileUnits
+    got = FileUnits(textwrap.dedent("""
+        SEEN = {}
+        class A:
+            table = {}
+            def __init__(self, x, store):
+                self.x = x
+                self.store = store
+                self.y = None
+                if self.x is None:
+                    self.x = build()
+            def rebind(self):
+                if self.x is None:
+                    self.x = build()
+            def shared_table(self, k):
+                if k not in self.table:
+                    self.table[k] = build()
+            def passed_in(self, k):
+                if k not in self.store:
+                    self.store[k] = build()
+        def outer(k):
+            if k not in SEEN:
+                SEEN[k] = build()
+        def param(cache, k):
+            if k not in cache:
+                cache[k] = build()
+        def no_work(scope):
+            if "a" not in scope:
+                scope["a"] = 1
+        def local():
+            d = {}
+            if 1 not in d:
+                d[1] = build()
+        """).encode()).lazy()
+    assert got == {"A.rebind": "A", "A.shared_table": None, "A.passed_in": None, "outer": None, "param": None}

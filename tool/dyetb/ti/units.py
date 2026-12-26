@@ -263,6 +263,12 @@ def _fills(fn, own_attrs=()):
         for k in (ks & stored.keys()) - local - {None}:       # a container the function made itself lasts no longer than the call
             if k.split(".")[0] in params and not any(_item(st) and _item(st) in items(at) for st in stored[k]):
                 continue        # a caller's object: only `if k not in cache: cache[k] = ...` on the same item
+            mine = k.startswith("self.") and k.count(".") == 1
+            # `self.x = v` changes this one object; `self.x[k] = v` may change one that others hold too
+            rebinds = mine and all(any(isinstance(t, ast.Attribute) for t in getattr(st, "targets", None) or [getattr(st, "target", None)])
+                                   for st in stored[k])
+            if fn.name == "__init__" and (rebinds or mine and k[5:] in own_attrs):
+                continue        # a new object: nothing was there before
             region = [fn]
             if isinstance(at, ast.If):      # stored in one branch: that branch is what a hit leaves out
                 for branch in (at.body, at.orelse):
@@ -272,7 +278,7 @@ def _fills(fn, own_attrs=()):
             elif isinstance(at, (ast.BoolOp, ast.IfExp)):
                 region = [at]
             if works(region):
-                if not (k.startswith("self.") and k[5:] in own_attrs):
+                if not (rebinds or mine and k[5:] in own_attrs):
                     return "any"
                 kind = "own"
     return kind
