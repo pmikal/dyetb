@@ -35,6 +35,10 @@ Names spread through assignments, base classes, decorators and import aliases. I
 
 `dyetb check` may use an old index, because there it only orders the tests: a detection is confirmed by running it again, with and without the break. An index settles more than order only when it is current for the tree, environment and options; then a surviving break can be called `survived_complete`: every test that the recorded dependencies cannot rule out was run. That claim has the limits below.
 
+## What recording costs
+
+Measured on one large public repo (6,531 tests of about 10 ms each, Python 3.12, one process, 9 runs): 15% more wall time (70 to 81 s), 38% more CPU time, 110 MB more memory. That is above our own target of 10%. The cost is per function and per test, so suites of slower tests pay a smaller share and suites of 1-3 ms tests a larger one. To pay it less often, record on the main branch only.
+
 ## Known limits
 
 These can make `select` skip a test that would fail:
