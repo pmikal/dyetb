@@ -11,5 +11,7 @@ class BudgetEnded(Exception):
 
 
 def check(deadline, phase):
+    from . import resources
+    resources.check(phase)      # disk and memory are watched in the same places as the time
     if deadline is not None and time.perf_counter() >= deadline:
         raise BudgetEnded(phase)

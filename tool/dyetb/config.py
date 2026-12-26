@@ -20,7 +20,7 @@ import sys
 from dataclasses import dataclass, field
 
 FILE_NAME = ".dyetb.toml"
-TOP_KEYS = {"source", "roots", "arid_calls", "disable_rules"}
+TOP_KEYS = {"source", "roots", "arid_calls", "disable_rules", "test_timeout"}
 ROOT_KEYS = {"path", "command", "cwd"}
 DEFAULT_COMMAND = ("python", "-m", "pytest")
 _OUR_PYTHON = {"python", "python3"}
@@ -128,6 +128,9 @@ def load(root):
         raise ConfigError("%s: unknown key%s %s (known: %s)" % (where, "s" if len(bad) > 1 else "", ", ".join(bad),
                                                                ", ".join(sorted(TOP_KEYS))))
     cfg = Config(where=where, raw=raw)
+    tt = raw.get("test_timeout")
+    if tt is not None and (isinstance(tt, bool) or not isinstance(tt, (int, float)) or tt < 0):
+        raise ConfigError("%s: test_timeout is a number of seconds, 0 for no per-test timeout (not %r)" % (where, tt))
     if "source" in raw:
         cfg.source = [_path(root, where, "source", p, must_exist=True) for p in _strings(where, "source", raw["source"])]
         if not cfg.source:

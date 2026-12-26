@@ -89,7 +89,7 @@ Start with the [read-only GitHub Actions workflow](examples/shadow.yml). It obse
 - **Compare runs.** [Replay the same changes](REPLAY.md) and compare verdicts, including changes that timed out.
 - **Investigate test value.** [Compare what tests catch](MATRIX.md), [audit the suite](SUITE.md) and [trace later incidents](ATTRIBUTION.md). Treat overlap and suspected origins as leads for review.
 
-**Preview.** Start with `check` and `verify`. Observation is in preview. Intent generation, attribution and suite analysis are experimental. Large suites can exhaust the budget before a verdict. A check that judges nothing never exits successfully. [CLI reference and limitations](tool/README.md)
+**Preview.** Start with `check` and `verify`. Observation is in preview. Intent generation, attribution and suite analysis are experimental. Large suites can exhaust the budget before a verdict, and whole-suite maps for very large, fast-moving repos are a [known limit](tool/README.md#known-limits). A check that judges nothing never exits successfully. [CLI reference and limitations](tool/README.md)
 
 ## Later work
 

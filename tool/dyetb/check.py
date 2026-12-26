@@ -17,7 +17,7 @@ import re
 import sys
 import time
 
-from . import FOOTER, __version__, budget, engine, gitdiff, marks
+from . import FOOTER, __version__, budget, engine, gitdiff, marks, resources
 from .engine import CAUGHT, NOT_TRIED, UNRELIABLE, judge  # noqa: F401  (re-exported for keep and the cross-check)
 from .covmap import read_lines
 from .filter_rules import Filter
@@ -162,6 +162,7 @@ def package_root(root, rel):
 
 
 SCREEN_RUNS = 3
+DEFAULT_TEST_TIMEOUT = 120.0    # seconds per test in map and screening runs (--test-timeout; 0: none)
 PARALLEL_SCREEN_MIN_S = 20.0     # a screening run this long or longer runs beside the others in a copy of the repo
 
 
@@ -190,6 +191,8 @@ def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progre
                 if xc.screened_ok(t):
                     cached.add(t)
         except budget.BudgetEnded as e:
+            if isinstance(e, resources.ResourceEnded):
+                raise
             # incomplete, as when a screening run is cut: every caller handles that (also after breaking started)
             if cache is not None:
                 cache.budget_ended_in = e.phase
@@ -232,7 +235,7 @@ def screen_tests(ws, judges, set_aside, measured, lines, deadline, cache, progre
             data = os.path.join(w.tmp, "screen%d.data" % i)
             meter = Meter(progress, "screening run %d of %d" % (i + 1, SCREEN_RUNS), len(judges), "tests")
             run = w.run_pytest(nodeids=judges, timeout=min(left, max(60.0, 10 * clean_t)), cov_data=data,
-                               cov_include=[w.path(r) for r in measured],
+                               cov_include=[w.path(r) for r in measured], per_test=True,
                                tick=(lambda ids, m=meter: m.update(len(set(ids) & jset_))) if progress.detail else None)
             if run.timed_out and left <= max(60.0, 10 * clean_t):
                 cut[i] = meter.done
@@ -326,11 +329,117 @@ def _stmt_lines(models, changes, deadline=None):
     return out
 
 
-def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, out=None, cap_factor=7,
-              use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
-              progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
-              tasks_dir=None, suite=None, jobs=0, shard=None, shard_seed=0, defer=None, defer_slowest=0,
-              times_report=None, stop_before_s=None, map_share=None, stop_after=None):
+def run_check(root, *args, **kw):
+    """dyetb check and dyetb warm (_run_check), with disk, memory and a stop signal watched
+    (resources.py): when one of them ends the run, the result is "not finished" (exit 3) with what ran
+    out, where, what was done and what was used. Never an error with no report."""
+    ctx = {"out": kw.get("out") or sys.stdout, "json_path": kw.get("json_path"), "warm": bool(kw.get("warm")),
+           "t_start": time.perf_counter()}
+    guard = resources.start()
+    guard.catch_term()
+    try:
+        import tempfile
+        guard.watch(tempfile.gettempdir())      # the copy of the repo and the logs
+        guard.watch(kw.get("cache_dir") or os.path.join(os.path.abspath(root), ".dyetb", "cache"))
+        return _run_check(root, *args, _ctx=ctx, **kw)
+    except (budget.BudgetEnded, MemoryError, OSError) as e:
+        d = resources.diagnose(e)
+        if d is None:
+            raise
+        return _not_finished(ctx, guard, d[0], getattr(e, "phase", None), d[1])
+    finally:
+        resources.stop()
+
+
+def _partial_json(ctx, report, phase):
+    """The JSON report as it stands, written when each phase starts: a run that is killed outright
+    (no signal to catch) still leaves a result that says it did not finish, and where it was."""
+    if not ctx.get("json_path"):
+        return
+    part = dict(report, exit=None, not_finished={
+        "reason": "unknown", "phase": phase,
+        "what": "dyetb was stopped before it could write its result (killed from outside, or by the system for memory)"})
+    part["timing"] = dict(report.get("timing") or {}, total_s=round(time.perf_counter() - ctx["t_start"], 2))
+    try:
+        _write_json(ctx["json_path"], part)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _not_finished(ctx, guard, kind, phase, detail):
+    """Disk or memory ran out, or dyetb was told to stop: exit 3 with the report. The copy of the repo
+    is already removed (space for the report); the logs are kept."""
+    out, warm = ctx["out"], ctx["warm"]
+    report = ctx.get("report")
+    if report is None:
+        report = {"schema_version": 1, "tool": "dyetb check", "version": __version__, "footer": FOOTER}
+    pg, ws = ctx.get("pg"), ctx.get("ws")
+    if phase is None:
+        phase = pg.phases[-1]["phase"] if pg is not None and pg.phases else "starting"
+    tm = report.setdefault("timing", {})
+    tm["total_s"] = round(time.perf_counter() - ctx["t_start"], 2)
+    report["exit"] = BUDGET
+    report["not_finished"] = {"reason": kind, "what": resources.WORDS[kind], "phase": phase, "detail": detail}
+    res = report["resources"] = guard.metrics()
+    lines = ["dyetb %s: not finished: %s during %s." % ("warm" if warm else "check", resources.WORDS[kind], phase),
+             "  " + detail[:1].upper() + detail[1:] + "."]
+    lines.append("  %s" % ("No break was tried; this is not a check." if warm else
+                           "No verdict follows from this run: it is not a check and not a pass (exit %d)." % BUDGET))
+    done = []
+    if warm and ctx.get("warm_end") is not None:
+        try:        # the warm-up status (dyetb cache-status) and what the cache now holds
+            done += [ln for ln in ctx["warm_end"](False).split("\n")[1:]
+                     if ln.strip() and "this is not a check" not in ln]
+        except Exception:  # noqa: BLE001  (the status is an extra; the result below is not)
+            pass
+    else:
+        m = report.get("map") or {}
+        if m:
+            done.append("  Coverage map: %s of %s test files mapped." % (m.get("files_mapped", "?"), m.get("test_files", "?")))
+        br = ctx.get("breaks")
+        if br is not None:
+            judged = sum(1 for x in br if x.get("status") in JUDGED)
+            report["breaks_judged_before_stop"] = judged
+            report["breaks_tried_before_stop"] = len(br)
+            done.append("  Breaks: %d tried, %d judged before it stopped; their verdicts are not reported, "
+                        "because the run did not finish." % (len(br), judged))
+        if not done:
+            done.append("  Nothing was judged before it stopped.")
+    lines += done
+    fmt = lambda v: "not measured" if v is None else "{:,.0f} MB".format(v)      # noqa: E731
+    lines.append("  Memory: dyetb's peak %s, the largest test process %s%s." % (
+        fmt(res["dyetb_peak_memory_mb"]), fmt(res["largest_test_process_memory_mb"]),
+        "; limit %s (%s)" % (fmt(res["memory_limit_mb"]), res["memory_limit_from"]) if res["memory_limit_mb"] else ""))
+    for d in res["disk"]:
+        lines.append("  Disk that holds %s: %s free at the start, %s at the lowest." % (
+            d["path"], fmt(d["free_mb_at_start"]), fmt(d["free_mb_lowest"])))
+    ts = ", ".join("%s %.0f s" % (k[:-2].replace("_", " "), v) for k, v in tm.items()
+                   if k.endswith("_s") and isinstance(v, (int, float)))
+    lines.append("  Time so far: %s." % ts)
+    if ws is not None:
+        report["logs"] = ws.tmp
+        lines.append("  Logs of this run are kept in %s." % ws.tmp)
+    lines.append("\n" + FOOTER)
+    text = "\n".join(lines)
+    try:
+        print(text, file=out, flush=True)
+    except OSError:     # the report itself goes to the full disk: say it where it can still be said
+        try:
+            print(text, file=sys.stderr, flush=True)
+        except OSError:
+            pass
+    try:
+        _write_json(ctx.get("json_path"), report)
+    except (OSError, ValueError, TypeError) as e:
+        print("dyetb: the JSON report could not be written to %s (%s)." % (ctx.get("json_path"), e), file=sys.stderr)
+    return BUDGET
+
+
+def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, out=None, cap_factor=7,
+               use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
+               progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
+               tasks_dir=None, suite=None, jobs=0, shard=None, shard_seed=0, defer=None, defer_slowest=0,
+               times_report=None, stop_before_s=None, map_share=None, stop_after=None, test_timeout=None, _ctx=None):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break.
@@ -362,6 +471,9 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
               "budget_s": budget_s, "stop_before_s": round(stop_before_s, 1), "map_share": None if warm else map_share, "mode": "warm: map and screen only, no breaks" if warm else "full" if full else "narrow, then wider for every negative verdict"}
 
     report["all_tests"] = not stop_first
+    ctx = _ctx if _ctx is not None else {"t_start": t_start, "json_path": json_path}
+    ctx.update(report=report, pg=pg)
+    pg.on_phase = lambda name: _partial_json(ctx, report, name)
     pg.phase("finding changed lines")
     # configured source paths win over detection: every .py file that is not a test by its name is a
     # candidate, then those outside the source paths are listed, not checked
@@ -419,6 +531,8 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     try:
         plan = _static_plan(models, changes, deadline)
     except budget.BudgetEnded as e:
+        if isinstance(e, resources.ResourceEnded):
+            raise
         return _ended_early(report, e.phase, t_start, json_path, out, warm)
     if plan is not None:
         files = {rel: {"changed": n, "executable": 0, "reached": [], "unreached": [], "import_only": [],
@@ -445,7 +559,18 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
     pg.phase("copying the repo")
     t_mark = time.perf_counter()
     ws = Workspace(root, jobs=jobs or 0)
+    ctx["ws"] = ws
     tm["copy_s"] = round(time.perf_counter() - t_mark, 2)
+    # per-test timeout in map and screening runs: --test-timeout, else test_timeout in the configuration
+    tt = test_timeout if test_timeout is not None else ws.config.get("test_timeout", DEFAULT_TEST_TIMEOUT)
+    try:
+        ws.test_timeout = max(0.0, float(tt))
+    except (TypeError, ValueError):
+        ws.close()
+        print("dyetb could not run: test_timeout must be a number of seconds (0: no per-test timeout), not %r" % (tt,),
+              file=sys.stderr)
+        return 2
+    report["test_timeout_s"] = ws.test_timeout
     report["jobs"] = ws.jobs or default_jobs()
 
     wst = {"map": {"test_files": None, "mapped": 0}, "screening": {"tests": None, "runs": SCREEN_RUNS, "runs_done": 0},
@@ -500,6 +625,16 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
 
     cache = None
     wctx = {}       # dyetb warm: test counts, measured times and deferred files, for the times report
+    ctx["warm_end"] = warm_end
+
+    def _mapped_so_far():
+        """A warm-up stopped inside the map: count the entries the cache already holds."""
+        try:
+            if warm and cache is not None and cache.xc.on and wst["map"]["test_files"]:
+                from .warmstatus import stored_maps
+                wst["map"]["mapped"] = max(wst["map"]["mapped"], len(stored_maps(cache.xc, ctx.get("wide") or [])))
+        except Exception:  # noqa: BLE001
+            pass
 
     def note_invalid():
         if cache is not None and getattr(cache, "xc", None) is not None and cache.xc.on:
@@ -721,6 +856,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             if warm:
                 wst["test_files"] = list(wide)
                 wst["map"]["test_files"] = len(wide)
+                ctx["wide"] = list(wide)
             cmap, minfo = mclock.run(map_files, ws, wide if warm else narrow, list(changes), mclock.until(), cache, pg)
         tm["coverage_map_s"] = round(time.perf_counter() - t_mark, 2)
         if warm:
@@ -807,7 +943,9 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
             for ln, ts in per.items():
                 for t in ts & set(set_aside):
                     aside_cov.setdefault(rel, {}).setdefault(ln, set()).add(t)
-        screen = [] if lazy_screen else sorted(judges)
+        # a test the per-test timeout stopped in the map run is set aside already: running it again in each
+        # screening run would only wait for the timeout again
+        screen = [] if lazy_screen else sorted(t for t in judges if cmap.clean.get(t, {}).get("outcome") != "timed out")
         # the map run's lines, as they are before screening narrows cmap.lines: screening replaces a line's set
         # rather than changing it, so a shallow copy keeps them (a deep one doubled the map's memory)
         map_lines = {r: dict(per) for r, per in cmap.lines.items()}
@@ -837,6 +975,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
                 cmap.run = _R()
                 cmap.run.modules = mods
         report["set_aside"] = set_aside
+        report["timed_out"] = _timed_out(cmap.clean, set_aside)
         report["screen_runs"] = SCREEN_RUNS
         report["screened_tests"] = len(screen)
         report["screened_from_cross_commit"] = len(cache.from_xc & set(screen))
@@ -954,6 +1093,7 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         # Order under the budget: seeded from content, so the cut-off does not pick the sample.
         todo.sort(key=lambda bt: hashlib.sha256(bt[0].id.encode()).hexdigest())
         breaks, not_tried = [], 0
+        ctx["breaks"] = breaks
         pg.phase("breaking", "%d breaks" % len(todo))
 
         if suite is not None:
@@ -1104,12 +1244,20 @@ def run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None, 
         _write_json(json_path, report)
         return code
     except budget.BudgetEnded as e:     # a phase found the budget ended (budget.py)
+        if isinstance(e, resources.ResourceEnded):      # disk, memory, a stop signal: run_check reports it
+            ws.keep_logs = True
+            _mapped_so_far()
+            raise
         report["budget_ended_in"] = e.phase
         pg.note("the budget ended during %s" % e.phase)
         if warm:
             return finish(3, warm_end(False) + "\n  It stopped during %s." % e.phase)
         return finish(3, _setup_unfinished(report, e.phase, "the budget ended during this phase"))
     except Exception as e:     # an internal error keeps the logs and says where
+        if resources.diagnose(e) is not None:       # a failed write on a full disk, a MemoryError: run_check reports it
+            ws.keep_logs = True
+            _mapped_so_far()
+            raise
         note_crash(ws, e)
         raise
     finally:
@@ -1863,6 +2011,12 @@ def _unreached_budget(files_report):
 def n_(n, one, many=None):
     """'1 line', '2 lines' (never '1 lines')."""
     return "%d %s" % (n, one if n == 1 else (many or one + "s"))
+
+
+def _timed_out(clean, set_aside):
+    """Tests the per-test timeout stopped: in the map run, or in a screening run."""
+    return sorted({t for t, r in clean.items() if r.get("outcome") == "timed out"}
+                  | {t for t, why in set_aside.items() if why.endswith(": timed out")})
 
 
 def _credit_importers(lines, models, graph, clean, credit, also=None, deadline=None):
@@ -2660,6 +2814,11 @@ def _print_report(r, out):
             for rel, ls in lines:
                 p("  %s: %s %s" % (rel, lines_word(ls), _ranges(ls)))
             p("")
+    if r.get("timed_out"):
+        p("Tests stopped by the per-test timeout (%g s; --test-timeout), set aside as \"timed out\":" % r.get("test_timeout_s", 0))
+        for t in r["timed_out"]:
+            p("  %s" % t)
+        p("")
     if r.get("set_aside"):
         p("Tests set aside because they failed on unchanged code (they judge no break):")
         for t in sorted(r["set_aside"]):

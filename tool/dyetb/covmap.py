@@ -95,7 +95,7 @@ def build(ws, rel_files, timeout=None, files=None):
     data_path = os.path.join(ws.tmp, "covmap.data")
     include = [ws.path(r) for r in rel_files]
     t0 = time.perf_counter()
-    run = ws.run_pytest(files=files, timeout=timeout, cov_data=data_path, cov_include=include)
+    run = ws.run_pytest(files=files, timeout=timeout, cov_data=data_path, cov_include=include, per_test=True)
     wall = time.perf_counter() - t0
     lines, import_only, measured = read_lines(ws, data_path, rel_files, shared=run.shared)
     outside = []

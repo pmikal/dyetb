@@ -48,6 +48,7 @@ class RunResult:
     collected: list = field(default_factory=list)
     shared: dict = field(default_factory=dict)     # shared coverage context -> test ids (plugin.SHARED)
     collect_failed: dict = field(default_factory=dict)  # test file or folder pytest could not collect -> reason
+    timed_out_tests: list = field(default_factory=list)  # tests stopped by the per-test timeout (outcome "timed out")
 
 
 TICK_S = 5.0
@@ -78,16 +79,20 @@ def _finished(stream):
 def _communicate(p, timeout, tick, stream):
     """p.communicate(timeout), calling tick(finished node ids) about every TICK_S seconds meanwhile.
     Raises subprocess.TimeoutExpired once `timeout` has passed, as communicate does."""
-    if tick is None or not stream:
-        return p.communicate(timeout=timeout)
+    from . import resources
     end = None if timeout is None else time.perf_counter() + timeout
+    last_tick = time.perf_counter()
     while True:
-        wait = TICK_S if end is None else min(TICK_S, end - time.perf_counter())
+        wait = 1.0 if end is None else min(1.0, end - time.perf_counter())
         try:
             return p.communicate(timeout=max(0.01, wait))
         except subprocess.TimeoutExpired:
             if end is not None and time.perf_counter() >= end:
                 raise
+            resources.check()       # disk, memory, a stop signal: raises ResourceEnded (resources.py)
+            if tick is None or not stream or time.perf_counter() - last_tick < TICK_S:
+                continue
+            last_tick = time.perf_counter()
             try:
                 tick(_finished(stream))
             except Exception:  # noqa: BLE001  (a progress line never stops a run)
@@ -106,6 +111,7 @@ class Workspace:
     server_dropped: str = ""     # why the fork server was stopped during the run (every later run starts a new process)
     config: object = None        # dyetb/config.py Config; read from src_root when not given
     jobs: int = 0                # parallel mapping: worker processes (0 = default_jobs())
+    test_timeout: float = 0.0    # seconds per test in map and screening runs (per_test=True); 0: none
     worker: int = 0              # in a worker's copy (clone): its number, 1..; DYETB_WORKER in its pytest runs (unset in the main copy)
     _originals: dict = field(default_factory=dict)
 
@@ -116,7 +122,11 @@ class Workspace:
             self.config = load(self.src_root)       # before the copy: a configuration error costs nothing
         self.tmp = tempfile.mkdtemp(prefix="dyetb-")
         self.root = os.path.join(self.tmp, "repo")
-        shutil.copytree(self.src_root, self.root, ignore=_ignore, symlinks=True)
+        try:
+            shutil.copytree(self.src_root, self.root, ignore=_ignore, symlinks=True)
+        except BaseException:       # a copy that failed (a full disk) is not left behind
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            raise
         for dirpath, dirnames, _ in os.walk(self.root):
             if "__pycache__" in dirnames:
                 shutil.rmtree(os.path.join(dirpath, "__pycache__"), ignore_errors=True)
@@ -145,7 +155,11 @@ class Workspace:
         w = copy.copy(self)
         w.tmp = tempfile.mkdtemp(prefix="worker%d-" % k, dir=self.tmp)
         w.root = os.path.join(w.tmp, "repo")
-        shutil.copytree(self.root, w.root, symlinks=True)
+        try:
+            shutil.copytree(self.root, w.root, symlinks=True)
+        except BaseException:
+            shutil.rmtree(w.tmp, ignore_errors=True)
+            raise
         w.pycache = os.path.join(w.tmp, "pycache-empty")
         os.makedirs(w.pycache)
         w.logs = os.path.join(w.tmp, "logs")
@@ -237,12 +251,15 @@ class Workspace:
         return "test roots: %s. Source: %s." % (roots, src)
 
     def run_pytest(self, nodeids=None, files=None, timeout=None, cov_data=None, cov_include=None,
-                   extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None, tick=None):
+                   extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None, tick=None,
+                   per_test=False):
         """Run pytest in the copy. Tests governed by different pytest configurations (a monorepo's
         subprojects) are run in separate pytest processes, one per configuration,
         and the results merged, so every test runs with its own subproject's settings.
         tick: called about every TICK_S seconds while pytest runs (not through the fork server) with
-        the node ids of the tests finished so far, for progress lines."""
+        the node ids of the tests finished so far, for progress lines.
+        per_test: apply test_timeout to each test (map and screening runs): one that runs longer is
+        recorded as "timed out" and the run goes on without it."""
         if tick is not None and not stream:
             fd, stream = tempfile.mkstemp(prefix="stream-", suffix=".txt", dir=self.tmp)
             os.close(fd)
@@ -255,7 +272,7 @@ class Workspace:
                 parts = [([r.path or "."], [], r) for r in self.roots]
             elif not groups:
                 return self._run_one(nodeids, files, timeout, cov_data, cov_include, extra, stop_first, ordered,
-                                     fresh, stream, shuffle_files, tick=tick)
+                                     fresh, stream, shuffle_files, tick=tick, per_test=per_test)
             else:
                 parts = [(None, ["--ignore=" + g for g in groups], None)] + [([g], [], None) for g in groups]
         else:
@@ -268,7 +285,7 @@ class Workspace:
                 by.setdefault(k, []).append(f)
             if len(by) <= 1 and self.roots is None:
                 return self._run_one(nodeids, files, timeout, cov_data, cov_include, extra, stop_first, ordered,
-                                     fresh, stream, shuffle_files, tick=tick)
+                                     fresh, stream, shuffle_files, tick=tick, per_test=per_test)
             pos = {n: i for i, n in enumerate(nodeids or [])}
             fpos = lambda fs: min((pos.get(n, 0) for n in (nodeids or []) if n.split("::", 1)[0] in fs), default=0)
             parts = sorted(((fs, [], None if self.roots is None else self.config.root_of(fs[0])) for fs in by.values()),
@@ -280,7 +297,7 @@ class Workspace:
             ids = None if nodeids is None else [n for n in nodeids if n.split("::", 1)[0] in set(fs)]
             data = None if not cov_data else "%s.g%d" % (cov_data, i)
             r = self._run_one(ids, fs, left, data, cov_include, tuple(extra) + tuple(more), stop_first, ordered,
-                              fresh, stream, shuffle_files, root=root, tick=tick)
+                              fresh, stream, shuffle_files, root=root, tick=tick, per_test=per_test)
             results.append(r)
             if data:
                 datas.append(data)
@@ -297,6 +314,7 @@ class Workspace:
             out.modules.update(r.modules)
             out.collected += r.collected
             out.collect_failed.update(r.collect_failed)
+            out.timed_out_tests += r.timed_out_tests
             for k, v in r.shared.items():
                 out.shared[k] = sorted(set(out.shared.get(k, [])) | set(v))
             out.wall += r.wall
@@ -310,7 +328,7 @@ class Workspace:
 
     def _run_one(self, nodeids=None, files=None, timeout=None, cov_data=None, cov_include=None,
                  extra=(), stop_first=False, ordered=False, fresh=False, stream=None, shuffle_files=None, root=None,
-                 tick=None):
+                 tick=None, per_test=False):
         """Run pytest in the copy. nodeids: run only these (by deselection). files: paths to pass
         to pytest (defaults to the files of the node ids, or the repo's own testpaths).
         stop_first: stop at the first failing test (-x). ordered: run in the order of nodeids.
@@ -320,6 +338,8 @@ class Workspace:
         os.close(fd)
         os.unlink(res)
         envx = {"DYETB_RESULTS": res}
+        if per_test and self.test_timeout > 0:
+            envx["DYETB_TEST_TIMEOUT"] = "%g" % self.test_timeout
         pyargs = ["-q", "-p", "dyetb.plugin", *self.extra_args, *extra]
         cwd = self.path(root.cwd) if root is not None and root.cwd else self.root
         if stop_first:
@@ -385,7 +405,22 @@ class Workspace:
                     out, err = p.communicate(timeout=5)
                 except subprocess.TimeoutExpired:
                     out, err = "", ""
+            except BaseException:
+                # disk or memory ran out, or dyetb was told to stop, while this run went on: its
+                # processes must not outlive dyetb
+                if p is not None and p.poll() is None:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except OSError:
+                        p.kill()
+                    try:
+                        p.communicate(timeout=5)       # reaped, so its memory use is in the report
+                    except (subprocess.TimeoutExpired, OSError, ValueError):
+                        pass
+                raise
         wall = time.perf_counter() - t0
+        from . import resources
+        resources.check(force=True)     # a run that ended because the disk filled or memory ran out
         tests, missing, modules, crashed, collected, shared, failed = {}, [], {}, False, [], {}, {}
         data = None
         if os.path.exists(res):
@@ -405,9 +440,44 @@ class Workspace:
             crashed = not timed_out
         tail = ((out or "")[-1500:] + "\n" + (err or "")[-1500:]).strip()
         self._log(pyargs, envx, rc, wall, timed_out, crashed, out, err)
-        return RunResult(tests=tests, missing=missing, modules=modules, wall=wall, timed_out=timed_out,
-                         crashed=crashed, internal_error=(not timed_out and rc == 3), returncode=rc,
-                         stderr_tail=tail, collected=collected, shared=shared, collect_failed=failed)
+        res_out = RunResult(tests=tests, missing=missing, modules=modules, wall=wall, timed_out=timed_out,
+                            crashed=crashed, internal_error=(not timed_out and rc == 3), returncode=rc,
+                            stderr_tail=tail, collected=collected, shared=shared, collect_failed=failed)
+        res_out.timed_out_tests = list((data or {}).get("timed_out") or [])
+        if data is not None and data.get("hard_timeout") and not stop_first:
+            res_out = self._after_hard_timeout(res_out, timeout, cov_data, cov_include, extra, ordered, fresh, stream,
+                                               root, tick, per_test)
+        return res_out
+
+    def _after_hard_timeout(self, r, timeout, cov_data, cov_include, extra, ordered, fresh, stream, root, tick, per_test):
+        """A test ran past the per-test timeout and did not stop when interrupted: its process ended with the
+        results so far. The tests it had not reached run again, in a new process, without the timed-out ones;
+        results and coverage are merged."""
+        rest = [n for n in r.collected if n not in r.tests and n not in r.timed_out_tests]
+        left = None if timeout is None else timeout - r.wall
+        if not rest or (left is not None and left <= 1):
+            r.timed_out = r.timed_out or bool(rest)
+            return r
+        part = None
+        if cov_data:
+            part = cov_data + ".h%d" % len(r.timed_out_tests)
+            if os.path.exists(cov_data):
+                os.replace(cov_data, part)
+        r2 = self._run_one(rest, None, left, cov_data + ".r" if cov_data else None, cov_include, extra, False, ordered,
+                           fresh, stream, None, root=root, tick=tick, per_test=per_test)
+        if cov_data:
+            _combine(cov_data, [part, cov_data + ".r"])
+        r.tests.update(r2.tests)
+        r.missing += r2.missing
+        r.modules.update(r2.modules)
+        for k, v in r2.shared.items():
+            r.shared[k] = sorted(set(r.shared.get(k, [])) | set(v))
+        r.collect_failed.update(r2.collect_failed)
+        r.timed_out_tests += r2.timed_out_tests
+        r.wall += r2.wall
+        r.timed_out, r.crashed = r2.timed_out, r2.crashed and not r.tests
+        r.stderr_tail = (r.stderr_tail + "\n" + r2.stderr_tail).strip()[-3000:]
+        return r
 
     # ---- fork server (later runs skip the imports) ---------------------------------------------
     def start_server(self, modules):

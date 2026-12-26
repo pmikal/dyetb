@@ -6,6 +6,11 @@ DYETB_COV_DATA  path: start coverage.py before conftests load, one context per t
 DYETB_COV_INCLUDE  os.pathsep-separated file paths to measure (only these files)
 DYETB_ORDER     "1": run the selected tests in the order of the DYETB_SELECT file
 DYETB_STREAM    path: append each test's node id as it finishes (survives a stopped run)
+DYETB_TEST_TIMEOUT  seconds: a test (setup, call and teardown) that runs longer is stopped and recorded as
+                "timed out". First an alarm interrupts it (the session goes on); if it is still running
+                HARD_GRACE seconds later (it caught the interrupt, or is stuck where no signal reaches), the
+                results so far and the coverage are written and the process ends: dyetb runs the rest
+                again without that test (workspace.py).
 DYETB_ONLY_FILES  path: file with one test file per line (from the repo root); collection skips every
                 other test file and every folder holding none of them. The repo's own configuration
                 (testpaths, python_files, norecursedirs, collect_ignore) still decides the rest.
@@ -16,13 +21,56 @@ the audit hooks.
 """
 import json
 import os
+import signal
 import sys
+import threading
 import time
 
 import pytest
 
 _STATE = {"cov": None, "reports": {}, "dur": {}, "selected": None, "missing": [], "collected": [], "rid": None,
-          "rootdir": None, "inifile": None, "ctx": [""], "shared": {}, "items": [], "failed": {}}
+          "rootdir": None, "inifile": None, "ctx": [""], "shared": {}, "items": [], "failed": {}, "timed_out": []}
+HARD_GRACE = 10.0
+_TO = {"nid": None, "hard": None, "lock": threading.Lock(), "watch": None, "session": None}
+
+
+class TestTimedOut(BaseException):
+    """Raised in a test that ran past DYETB_TEST_TIMEOUT. A BaseException, so `except Exception` in the test
+    does not swallow it; pytest records the test as failed and goes on (dyetb names it "timed out")."""
+
+
+def _limit():
+    try:
+        return float(os.environ.get("DYETB_TEST_TIMEOUT") or 0)
+    except ValueError:
+        return 0.0
+
+
+def _on_alarm(signum, frame):
+    nid = _TO["nid"]
+    if nid is not None and nid not in _STATE["timed_out"]:
+        _STATE["timed_out"].append(nid)
+    raise TestTimedOut("dyetb: the test ran longer than %g s (DYETB_TEST_TIMEOUT)" % _limit())
+
+
+def _watch():
+    """The hard stop: a test still running HARD_GRACE s after its alarm. Writes what the session has (that test
+    "timed out", with hard_timeout naming it) and ends the process."""
+    while True:
+        time.sleep(0.5)
+        with _TO["lock"]:
+            nid, hard = _TO["nid"], _TO["hard"]
+            if nid is None or hard is None or time.monotonic() < hard:
+                continue
+            if nid not in _STATE["timed_out"]:
+                _STATE["timed_out"].append(nid)
+            try:
+                _write_results(_TO["session"], 1, hard_timeout=nid)
+                cov = _STATE["cov"]
+                if cov is not None:
+                    cov.save()
+            finally:
+                os._exit(1)
 
 # Code that runs on behalf of many tests, outside any one test's own
 # run, gets a shared coverage context, later credited to every test it serves:
@@ -135,9 +183,24 @@ def pytest_runtest_protocol(item, nextitem):
     if cov is not None:
         cov.switch_context(nid)
     t0 = time.perf_counter()
+    limit, old = _limit(), None
+    if limit > 0 and threading.current_thread() is threading.main_thread():
+        old = signal.signal(signal.SIGALRM, _on_alarm)
+        with _TO["lock"]:
+            _TO["nid"], _TO["hard"] = nid, time.monotonic() + limit + HARD_GRACE
+            _TO["session"] = item.session
+            if _TO["watch"] is None:
+                _TO["watch"] = threading.Thread(target=_watch, daemon=True)
+                _TO["watch"].start()
+        signal.setitimer(signal.ITIMER_REAL, limit)
     try:
         yield
     finally:
+        if old is not None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+            with _TO["lock"]:
+                _TO["nid"] = _TO["hard"] = None
         _STATE["dur"][nid] = time.perf_counter() - t0
         _STATE["ctx"].pop()
         if cov is not None:
@@ -268,14 +331,22 @@ def _outcome(reports):
 
 
 def pytest_sessionfinish(session, exitstatus):
+    with _TO["lock"]:
+        _write_results(session, exitstatus)
+
+
+def _write_results(session, exitstatus, hard_timeout=None):
     path = os.environ.get("DYETB_RESULTS")
     if not path:
         return
-    out = {"tests": {nid: {"outcome": _outcome(reps), "duration": round(_STATE["dur"].get(nid, 0.0), 4)}
-                     for nid, reps in _STATE["reports"].items()},
+    tests = {nid: {"outcome": _outcome(reps), "duration": round(_STATE["dur"].get(nid, 0.0), 4)}
+             for nid, reps in list(_STATE["reports"].items())}
+    for nid in _STATE["timed_out"]:
+        tests[nid] = {"outcome": "timed out", "duration": round(max(_STATE["dur"].get(nid, 0.0), _limit()), 4)}
+    out = {"tests": tests, "timed_out": list(_STATE["timed_out"]), "hard_timeout": hard_timeout,
            "missing": _STATE["missing"], "exitstatus": int(exitstatus), "collected": _STATE["collected"],
            "rootdir": _STATE["rootdir"], "inifile": _STATE["inifile"], "shared": _shared_users(),
-           "collect_errors": int(getattr(session, "testsfailed", 0)) if exitstatus == 2 else 0,
+           "collect_errors": int(getattr(session, "testsfailed", 0)) if exitstatus == 2 and session is not None else 0,
            "collect_failed": _STATE["failed"],
            "modules": {n: getattr(m, "__file__", None) for n, m in list(sys.modules.items())
                        if getattr(m, "__file__", None)}}

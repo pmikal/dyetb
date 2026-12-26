@@ -38,6 +38,8 @@ class Progress:
     def phase(self, name, detail=""):
         e = self.elapsed()
         self.phases.append({"phase": name, "start_s": round(e, 2)})
+        if getattr(self, "on_phase", None) is not None:
+            self.on_phase(name)
         if not self.quiet:
             print("dyetb [%6.1fs] %s%s" % (e, name, (": " + detail) if detail else ""), file=self.stream, flush=True)
 
@@ -242,6 +244,9 @@ def run_batches(ws, todo, run_one, progress=None):
         w = take()
         try:
             r = run_one(w, i)
+        except BaseException:      # this batch failed (a full disk, memory): no further batch starts
+            stop.set()
+            raise
         finally:
             give(w)
         out[i] = r
@@ -285,7 +290,7 @@ def map_files(ws, test_files, measured, deadline, cache, progress, label="covera
             return None
         progress.note("%s: batch %d of %d (%s test files)" % (label, i + 1, len(batches), len(batch) if batch else "all"))
         data = os.path.join(w.tmp, "map-%s-%d.data" % (label.replace(" ", "-"), i))
-        run = w.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[w.path(r) for r in measured])
+        run = w.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[w.path(r) for r in measured], per_test=True)
         if run.timed_out:
             return ("timed out",)
         bc = {}
@@ -472,7 +477,7 @@ def _map_files_xc(ws, test_files, measured, deadline, progress, label, n_batches
                 done_in[i] = max(0, len(dict.fromkeys(seen)) - 1)
                 n_done = info["from_cache"] + sum(done_in.values())
             meter.update(n_done)
-        run = w.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[w.path(r) for r in allsrc],
+        run = w.run_pytest(files=batch, timeout=left, cov_data=data, cov_include=[w.path(r) for r in allsrc], per_test=True,
                            tick=tick if progress.detail else None)
         if run.timed_out:
             return ("timed out",)

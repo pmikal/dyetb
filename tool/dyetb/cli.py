@@ -54,6 +54,9 @@ def main(argv=None):
     c.add_argument("--map-share", type=parse_share, default=None, metavar="PERCENT",
                    help="spend at most this share of the budget on the coverage map, then judge with the map so far; "
                         "lines an unmapped test file may reach are \"not judged: map incomplete\" (default 40)")
+    c.add_argument("--test-timeout", type=parse_duration, default=None, metavar="SECONDS",
+                   help="in the map and screening runs, stop a test that runs longer and set it aside as \"timed out\" "
+                        "(seconds, or with a unit: 90s, 2m; 0: no limit; default: test_timeout in the configuration, else 120)")
     c.add_argument("--stop-before", type=parse_stop_before, default=None, metavar="MINUTES",
                    help="stop the work this long before the budget ends, so a cache save after dyetb always has time "
                         "(minutes, or with a unit: 30s, 5m; default: 2%% of the budget, 1 s to 30 s, as before)")
@@ -82,6 +85,9 @@ def main(argv=None):
     w.add_argument("--stop-before", type=parse_stop_before, default=None, metavar="MINUTES",
                    help="stop the work this long before the budget ends, so a cache save after dyetb always has time "
                         "(minutes, or with a unit: 30s, 5m; default: 10%% of the budget)")
+    w.add_argument("--test-timeout", type=parse_duration, default=None, metavar="SECONDS",
+                   help="stop a test that runs longer and set it aside as \"timed out\" "
+                        "(seconds, or with a unit; 0: no limit; default: test_timeout in the configuration, else 120)")
     w.add_argument("--stop-after", choices=["map"], default=None,
                    help="stop when the coverage map is done, before screening, so the job can save the cache; "
                         "run dyetb warm again to screen (it reuses the map)")
@@ -167,7 +173,8 @@ def _dispatch(a):
                          use_fork=not a.no_fork, stop_first=not a.all_tests, full=a.full,
                          cache_dir=a.cache_dir, use_cache=not a.no_cache, coverage_data=a.coverage_data,
                          quiet=a.quiet, lazy_screen=a.x_lazy_screen, cross_commit=not a.x_no_cross_commit, ordered_widen=a.x_ordered_widen,
-                         tasks_dir=a.tasks_dir, jobs=a.jobs, stop_before_s=a.stop_before, map_share=a.map_share)
+                         tasks_dir=a.tasks_dir, jobs=a.jobs, stop_before_s=a.stop_before, map_share=a.map_share,
+                         test_timeout=a.test_timeout)
     if a.cmd == "verify":
         from .verify import run_verify
         if a.all_dir is not None:
@@ -194,7 +201,8 @@ def _dispatch(a):
             return 2
         return run_check(a.path, budget_s=a.budget, json_path=a.json_path, cache_dir=a.cache_dir, quiet=a.quiet, warm=True,
                          jobs=a.jobs, shard=shard, shard_seed=a.shard_seed, defer=a.defer, defer_slowest=a.defer_slowest,
-                         times_report=a.times_report, stop_before_s=a.stop_before, stop_after=a.stop_after)
+                         times_report=a.times_report, stop_before_s=a.stop_before, stop_after=a.stop_after,
+                         test_timeout=a.test_timeout)
     if a.cmd == "keep":
         from .keep import run_keep
         model = None
