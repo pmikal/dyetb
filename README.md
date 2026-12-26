@@ -103,7 +103,9 @@ dyetb select --json plan.json
 dyetb record --plan plan.json -- pytest -q
 ```
 
-A test is left out only when everything it was recorded to depend on is unchanged. New, unrecorded, unreliable and unclear tests always run. It is conservative, not proven: [the known limits](docs/contract/ARCHITECTURE.md#known-limits) are listed, and [shadow mode](docs/contract/SHADOW.md) shows on your own repo what it would have missed before you let it skip anything. The commands, JSON schemas, exit codes and CI examples are in the [integration contract](docs/contract/README.md).
+A test is left out only when everything it was recorded to depend on is unchanged. New, unrecorded, unreliable and unclear tests always run. `dyetb check` uses the same index to try the tests most likely to notice first.
+
+It is conservative, not proven: [the known limits](docs/contract/ARCHITECTURE.md#known-limits) are listed, and [shadow mode](docs/contract/SHADOW.md) shows on your own repo what it would have missed before you let it skip anything. The commands, JSON schemas, exit codes and CI examples are in the [integration contract](docs/contract/README.md).
 
 ## Later work
 

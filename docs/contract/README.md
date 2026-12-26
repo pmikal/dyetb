@@ -70,6 +70,23 @@ file-existence checks, subprocesses, undeclared environment variables). Everythi
 Size and cost of the index; with a plan and the records of a full run on the same tree, what the plan would have skipped and which failures it would
 have missed. `missed_deterministic_failures` is the number to watch: failures of skipped tests that are not known to be unreliable.
 
+### `dyetb check --index FILE`, `dyetb report`
+
+`dyetb check` tries recorded tests of the changed functions first when an index is there (`--index`, default `.dyetb/index.sqlite`; `--no-index` turns it off). An old index is fine: it decides what is tried first, and a detection is confirmed as always. In `check --json`, `index.mode` is `none`, `partial` or `current`, and every entry of `verdicts` has a `class`:
+
+| class | meaning |
+|---|---|
+| `detected_by_existing`, `detected_by_proposed` | a test of the suite, or the proposed one, fails reliably with the break in place |
+| `survived_subset` | the tests that were run did not notice; says nothing of the others |
+| `survived_complete` | every test the recorded dependencies cannot rule out was run (needs a current index) |
+| `uncovered` | no test runs the line |
+| `inconclusive` | budget or error; `why` says which |
+| `flaky_or_invalid` | the judging test is unreliable |
+
+Only `survived_complete` says that all tests that could not be ruled out were run, and only under the recorded dependency model. No survivor class proves that no test detects the fault.
+
+Each such check stores which tests detected which breaks (`breaks-*.jsonl`, merged like records). `dyetb report --json` shows tests that detected nothing so far, overlapping and unreliable tests, and weakly protected functions, each with its amount of evidence. That is evidence, not proof; nothing is ever removed.
+
 ## Exit codes
 
 | command | 0 | 2 | 3 | other |
