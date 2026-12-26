@@ -14,8 +14,8 @@ filled shared state it can see (below). Mechanism: function starts through sys.m
 code object once per context; before 3.12 sys.settrace call events, only when no other tracer is in use.
 
 Shared state. A function memoized by functools, or one that writes a module global, runs once per process and
-is then only read. A context that names such a function or global also depends on what the filling context
-ran. A function that looks at a container or attribute and fills it (`if k not in self.cache: ...`) counts with all it
+is then only read. A context that names such a function or global also depends on all the filling function
+reached in the process. A function that looks at a container or attribute and fills it (`if k not in self.cache: ...`) counts with all it
 has reached so far in the process. An object changed by one function and read by another is not seen (contract, limits)."""
 import atexit
 import dis
@@ -48,7 +48,7 @@ class Recorder:
         self.worker = os.environ.get("PYTEST_XDIST_WORKER", "")
         self.error = None
         self.files, self.funits, self.unit_ids, self.sets, self.ctx = {}, {}, {}, {}, {}
-        self.codes, self.memo, self.filled = {}, {}, {}
+        self.codes, self.filled, self.ncid = {}, {}, -1
         self.fired, self.archives = [], {}
         self.alive, self.types, self.looked, self.look_s = set(), set(), 0, 0.0
         self.edges, self.lazy, self.by_name, self.blobs, self.parts = {}, {}, {}, {}, {}
@@ -110,7 +110,9 @@ class Recorder:
                         try:
                             k = sys._getframe(1).f_locals.get("key")
                             if self.wanted_env():
-                                self.stack[-1]["env"].add(k if isinstance(k, str) else "?")
+                                k = k if isinstance(k, str) else "?"
+                                self.stack[-1]["env"].add(k)
+                                self.called(("e", k), sys._getframe(1))
                         except Exception:  # noqa: BLE001
                             self.stack[-1]["env"].add("?")
                         return None
@@ -174,16 +176,20 @@ class Recorder:
                 if isinstance(p, str) and (p + os.sep).startswith(self.root) and not self.pytest_calls():
                     c["dirs"].add(os.path.relpath(p, self.root).replace(os.sep, "/"))
             elif event in ("socket.connect", "socket.getaddrinfo", "socket.bind", "socket.sendto"):
-                c["flags"].add("network")
+                self.flag(c, "network")
             elif event == "sqlite3.connect":
                 if str(args[0]) not in (":memory:", "") and not os.path.realpath(str(args[0])).startswith(self.tmp):
-                    c["flags"].add("database")
+                    self.flag(c, "database")
             else:
-                c["flags"].add("subprocess")
+                self.flag(c, "subprocess")
         except Exception:  # noqa: BLE001  (an unreadable event: the context is not fully known)
             self.stack[-1]["flags"].add("capture-error")
         finally:
             self.busy.on = False
+
+    def flag(self, c, name):
+        c["flags"].add(name)
+        self.called(("x", name), sys._getframe(1))
 
     def pytest_calls(self):
         f = sys._getframe(1)
@@ -217,7 +223,7 @@ class Recorder:
             rel = p[len(self.root):].replace(os.sep, "/")
             if rel.startswith((".git/", ".dyetb/", ".pytest_cache/", "pytest-cache-files-")):
                 if rel.startswith(".git/"):
-                    c["flags"].add("reads-git")
+                    self.flag(c, "reads-git")
                 return
             if write:
                 if rel not in c["data"]:
@@ -230,12 +236,12 @@ class Recorder:
                 except OSError:
                     c["data"][rel] = self.blobs[rel] = "absent"
                 f = sys._getframe(1)
-                self.called(rel, f)
+                self.called(("d", rel), f)
         elif not p.startswith(self.libs) and not p.startswith(self.tmp) and not self.pytest_calls():
-            c["flags"].add("external-file")
+            self.flag(c, "external-file")
 
     def called(self, what, f):
-        """Remember which project function `what` (a code object, or the path of a data file) was reached from."""
+        """Remember which project function reached `what`: a code object, or ("d", file), ("e", variable), ("x", flag)."""
         for _ in range(25):
             if f is None:
                 return
@@ -247,28 +253,33 @@ class Recorder:
             f = f.f_back
 
     def put_fills(self):
-        """For each fill-once function: all it reached in this process, code and data files. Follows the recorded calls
-        and, since a call is recorded once per context, names defined in the same file."""
+        """For each function that fills shared state: all it reached in this process, code, files, variables and flags.
+        Follows the recorded calls and, since a call is recorded once per context, names defined in the same file."""
         for codes in list(self.edges.values()):     # every code object known, so that a unit has all its parts
             for c in codes:
-                if not isinstance(c, str):
+                if not isinstance(c, tuple):
                     self.resolve(c)
-        for unit in sorted(u for u, cls in self.lazy.items() if cls is None or cls in self.alive or not self.looked):
-            ids, data, seen = set(), {}, set(self.parts[unit])
+        units = {u for u, cls in self.lazy.items() if cls is None or cls in self.alive or not self.looked}
+        for unit in sorted(units.union(*self.filled.values())):
+            ids, facts, seen = set(), {"d": {}, "e": set(), "x": set()}, set(self.parts[unit])
             todo = list(seen)
             while todo:
                 c = todo.pop()
-                if isinstance(c, str):
-                    data[c] = self.blobs[c]
+                if isinstance(c, tuple):
+                    if c[0] == "d":
+                        facts["d"][c[1]] = self.blobs[c[1]]
+                    else:
+                        facts[c[0]].add(c[1])
                     continue
                 r = self.resolve(c)
                 if r is not None:
                     ids.add(r[0])
+                    facts["x"] |= r[1]
                     more = self.edges.get(c, set()) | {k for n in r[2] for k in self.by_name.get((r[4], n), ())} \
                         | self.parts.get(r[0], set())       # a function and those nested in it are one unit
                     todo += more - seen
                     seen |= more
-            self.put({"k": "fill", "u": unit, "s": self.set_id(ids), "d": data})
+            self.put({"k": "fill", "u": unit, "s": self.set_id(ids), "d": facts["d"], "e": sorted(facts["e"]), "x": sorted(facts["x"])})
 
     def look(self):
         """Between two tests: the project classes that have living instances (they can carry a cache from test to test).
@@ -380,8 +391,10 @@ class Recorder:
         return got
 
     def close_ctx(self, c):
-        """Resolve a context: its units, marks, and the shared state it filled or could read."""
-        ids, names, rels, writes = set(), set(), set(), set()
+        """Resolve a context: its units, marks, and (`uses`) the functions that may have filled shared state it reads:
+        fill-once functions it ran, memoized functions it names, writers of module globals it names."""
+        ids, uses = c.setdefault("ids", set()), c.setdefault("uses", set())
+        names, rels = set(), set()
         for code in list(c["codes"]):
             r = self.resolve(code)
             if r is None:
@@ -390,33 +403,13 @@ class Recorder:
             c["flags"] |= r[1]
             names |= r[2]
             rels.add(r[4])
-            writes |= r[3]
+            for w in r[3]:
+                self.filled.setdefault(w[1], {})[r[0]] = w[0]
+            if r[0] in self.lazy:
+                uses.add(r[0])
         c["codes"] = set()
-        c.setdefault("ids", set()).update(ids)
-        for rel, w in writes:
-            self.filled.setdefault(w, []).append((rel, c))
         for w in names & self.filled.keys():
-            for rel, src in self.filled[w]:
-                if src is not c and (rel is None or rel in rels):
-                    c.setdefault("from", set()).add(id(src))
-                    self.memo[id(src)] = src
-        return c
-
-    def total(self, c, seen=None):
-        """A context's units with those of the contexts that filled the shared state it reads."""
-        seen = set() if seen is None else seen
-        if id(c) in seen:
-            return set(), {}, set(), set(), set()
-        seen.add(id(c))
-        ids, data, env, flags, dirs = set(c.get("ids", ())), dict(c["data"]), set(c["env"]), set(c["flags"]), set(c["dirs"])
-        for s in c.get("from", ()):
-            a, b, e, f, d = self.total(self.memo[s], seen)
-            ids |= a
-            data = {**b, **data}
-            env |= e
-            flags |= f
-            dirs |= d
-        return ids, data, env, flags, dirs
+            uses.update(u for u, rel in self.filled[w].items() if rel is None or rel in rels)
 
     def set_id(self, ids):
         key = frozenset(ids)
@@ -430,14 +423,15 @@ class Recorder:
     def emit_ctx(self, label, c):
         """A context is written once; written again only when it has grown (a wide fixture's teardown)."""
         self.close_ctx(c)
-        ids, data, env, flags, dirs = self.total(c)
-        sig = (len(ids), len(data), len(env), len(flags), len(dirs))
+        sig = tuple(len(c[k]) for k in ("ids", "uses", "data", "env", "flags", "dirs"))
         if c.get("sig") == sig:
             return c["cid"]
         c["sig"] = sig
-        self.ncid = c["cid"] = c.get("cid", getattr(self, "ncid", -1) + 1) if "cid" in c else getattr(self, "ncid", -1) + 1
-        self.put({"k": "ctx", "i": c["cid"], "n": label, "s": self.set_id(ids), "d": data, "e": sorted(env),
-                  "x": sorted(flags), "l": sorted(dirs), "z": sorted(ids & self.lazy.keys())})
+        if "cid" not in c:
+            self.ncid += 1
+            c["cid"] = self.ncid
+        self.put({"k": "ctx", "i": c["cid"], "n": label, "s": self.set_id(c["ids"]), "d": c["data"], "e": sorted(c["env"]),
+                  "x": sorted(c["flags"]), "l": sorted(c["dirs"]), "z": sorted(c["uses"])})
         return c["cid"]
 
 

@@ -19,7 +19,7 @@ Hashes are over tokens, so comments and formatting do not count. Function level 
 - code that ran in its setup, call and teardown;
 - code that ran in the fixtures of wider scope that it uses, in their setup and their teardown;
 - import-time code of the modules its file can reach through imports, and of its `conftest.py` files;
-- code that filled shared state it reads: memoized functions (by decorator) and functions that assign module globals;
+- code that filled shared state it reads: memoized functions (by decorator), functions that assign module globals, and functions that look at a container or attribute and fill it (`if k not in self.cache: ...`): a test that runs one of these counts with all that function reached in the process;
 - files it opened and folders it listed inside the repository; files that git ignores included;
 - the pytest and dependency configuration, the interpreter, installed packages and pytest options.
 
@@ -32,7 +32,7 @@ Names spread through assignments, base classes, decorators and import aliases. I
 
 These can make `select` skip a test that would fail:
 
-1. Shared objects changed in place by one test and read by another (a module-level list or dict), when no assignment to a global or caching decorator shows it.
+1. Shared objects changed by one function and read by *another* (a module-level list one test fills and the next one reads). Caches filled and read in one function are recognised by their form.
 2. Existence checks (`os.path.exists`, `stat`) made inside libraries. In project code they are recognised by name.
 3. Behaviour that depends on line numbers, source text read without `open`, or on a module being enumerated by a library.
 4. Failures that only follow from another test's failure or from the order of tests. The other test is then run and the change is still red, but the list of failures can be shorter than in a full run.

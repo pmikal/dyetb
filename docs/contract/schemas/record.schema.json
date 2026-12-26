@@ -203,7 +203,7 @@
      "items": {
       "type": "integer"
      },
-     "description": "units it ran that look like a fill-once cache"
+     "description": "units that may have filled shared state it reads (caches, memoized functions, writers of globals)"
     }
    },
    "required": [
@@ -214,7 +214,8 @@
     "d",
     "e",
     "x",
-    "l"
+    "l",
+    "z"
    ]
   },
   {
@@ -340,7 +341,7 @@
     },
     "u": {
      "type": "integer",
-     "description": "unit of a fill-once function"
+     "description": "such a unit"
     },
     "s": {
      "type": "integer",
@@ -349,13 +350,27 @@
     "d": {
      "type": "object",
      "description": "data files it reached"
+    },
+    "e": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "x": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
     }
    },
    "required": [
     "k",
     "u",
     "s",
-    "d"
+    "d",
+    "e",
+    "x"
    ]
   }
  ]

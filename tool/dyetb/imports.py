@@ -300,14 +300,14 @@ class SpecStore:
 
 
 class ImportGraph:
-    def __init__(self, root, import_dirs=("",), store=None, deadline=None):
+    def __init__(self, root, import_dirs=("",), store=None, deadline=None, only=None):
         """root: the copy. import_dirs: folders (relative) that are on sys.path ("" = root).
         store: a SpecStore, so files parsed on an earlier run are not parsed again.
-        deadline: raises budget.BudgetEnded when it passes while files are read."""
+        deadline: raises budget.BudgetEnded when it passes while files are read. only: look at these files alone."""
         from . import budget
         self.root = root
         self.store = store
-        self.files = list(_py_files(root))
+        self.files = list(_py_files(root)) if only is None else sorted(only)
         self.sha = {}
         self.parsed = self.reused = 0
         self._specs = {}

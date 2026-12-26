@@ -201,6 +201,16 @@ def _own_attrs(cls):
     return good - bad
 
 
+def _item(st):
+    """The text of k in `x[k] = v`; the target of `x.a = v`; None for a call such as append."""
+    for t in getattr(st, "targets", None) or [getattr(st, "target", None)]:
+        if isinstance(t, ast.Subscript):
+            return ast.unparse(t.slice)
+        if isinstance(t, ast.Attribute):
+            return ast.unparse(t)
+    return None
+
+
 def _fills(fn, own_attrs=()):
     """Does this function look at an attribute, item or outer variable, store into it, and make calls only when it was not
     there? The mark of a cache or a once-only step. "own": on attributes each instance makes for itself; "any": on others."""
@@ -215,6 +225,12 @@ def _fills(fn, own_attrs=()):
     def works(nodes):
         return any(isinstance(x, ast.Await) or isinstance(x, ast.Call) and getattr(x.func, "attr", getattr(x.func, "id", "?")) not in PLAIN
                    for n in nodes for x in ast.walk(n))
+    params = {a.arg for a in fn.args.args + fn.args.kwonlyargs + fn.args.posonlyargs} - {"self", "cls"}
+
+    def items(at):
+        """What a condition asks about, as text: items and names; of the whole function when the look is not a condition."""
+        t = getattr(at, "test", None) or at or fn
+        return {ast.unparse(x) for x in ast.walk(t) if isinstance(x, (ast.Constant, ast.Name, ast.Attribute, ast.Tuple, ast.Subscript, ast.Call))}
     stored, looks = {}, []
     for n in ast.walk(fn):
         ts = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, (ast.AnnAssign, ast.AugAssign)) else []
@@ -245,6 +261,8 @@ def _fills(fn, own_attrs=()):
     kind = None
     for ks, at in looks:
         for k in (ks & stored.keys()) - local - {None}:       # a container the function made itself lasts no longer than the call
+            if k.split(".")[0] in params and not any(_item(st) and _item(st) in items(at) for st in stored[k]):
+                continue        # a caller's object: only `if k not in cache: cache[k] = ...` on the same item
             region = [fn]
             if isinstance(at, ast.If):      # stored in one branch: that branch is what a hit leaves out
                 for branch in (at.body, at.orelse):

@@ -140,7 +140,7 @@ class Index:
             elif k == "test":
                 tests.append(d)
             elif k == "fill":
-                fills[d["u"]] = (set(sets[d["s"]]), d["d"])
+                fills[d["u"]] = (set(sets[d["s"]]), d["d"], set(d["e"]), set(d["x"]))
             elif k == "mods":
                 mods[d["f"]] = d["s"]
             elif k == "end":
@@ -196,6 +196,8 @@ class Index:
                             if z in fills:
                                 ids.update(fills[z][0])
                                 data.update(fills[z][1])
+                                ev |= fills[z][2]
+                                fl |= fills[z][3]
                     if f in mods:
                         ids.update(sets[mods[f]])
                     else:
@@ -205,7 +207,7 @@ class Index:
                 mine, z = set(sets[own["s"]]), tuple(x for x in own.get("z", ()) if x in fills)
                 for x in z:     # a cache found full: what filled it ran in another test
                     mine |= fills[x][0]
-                    data = {**fills[x][1], **data}
+                    data, ev, fl = {**fills[x][1], **data}, ev | fills[x][2], fl | fills[x][3]
                 aux = json.dumps({"d": {**data, **own["d"]}, "e": sorted(ev | set(own["e"])), "x": sorted(fl | set(own["x"])),
                                   "l": sorted(dirs | set(own["l"]))}, sort_keys=True, separators=(",", ":"))
                 aid = self.one("aux", "sha", hashlib.sha256(aux.encode()).digest()[:16], json=aux)

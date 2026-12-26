@@ -91,6 +91,20 @@ Start with the [read-only GitHub Actions workflow](examples/shadow.yml). It obse
 
 **Preview.** Start with `check` and `verify`. Observation is in preview. Intent generation, attribution and suite analysis are experimental. Large suites can exhaust the budget before a verdict, and whole-suite maps for very large, fast-moving repos are a [known limit](tool/README.md#known-limits). A check that judges nothing never exits successfully. [CLI reference and limitations](tool/README.md)
 
+## Run fewer tests: the test intelligence layer (experimental)
+
+An ordinary test run can leave behind what each test depended on. `dyetb record -- pytest` does that with no separate mapping job, `dyetb merge` joins the records of any number of shards into one file, and `dyetb select` says which tests a change cannot affect, with a reason for every test that must run:
+
+```sh
+dyetb record -- pytest -q
+dyetb merge .dyetb/records
+# ...edit...
+dyetb select --json plan.json
+dyetb record --plan plan.json -- pytest -q
+```
+
+A test is left out only when everything it was recorded to depend on is unchanged. New, unrecorded, unreliable and unclear tests always run. It is conservative, not proven: [the known limits](docs/contract/ARCHITECTURE.md#known-limits) are listed, and [shadow mode](docs/contract/SHADOW.md) shows on your own repo what it would have missed before you let it skip anything. The commands, JSON schemas, exit codes and CI examples are in the [integration contract](docs/contract/README.md).
+
 ## Later work
 
 Planned but not scheduled: [docs/ROADMAP.md](docs/ROADMAP.md).

@@ -6,13 +6,13 @@
   "files": 1,
   "incomplete": 0,
   "merged": 1,
-  "seconds": 0.03,
+  "seconds": 0.11,
   "tests": 4,
   "unreadable": 0
  },
  "files": [
   {
-   "file": ".dyetb/records/example-1-s1of1-main-937.jsonl",
+   "file": ".dyetb/records/example-1-s1of1-main-20.jsonl",
    "run": "example-1",
    "status": "merged",
    "tests": 4,

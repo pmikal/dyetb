@@ -9,9 +9,9 @@
   },
   "candidates": 0,
   "recorded": 4,
-  "recorded_seconds": 0.0,
+  "recorded_seconds": 0.1,
   "run": 3,
-  "seconds": 0.02,
+  "seconds": 0.1,
   "skip": 1,
   "skip_seconds": 0.0
  },
@@ -20,7 +20,7 @@
  "group": "test",
  "head": {
   "dirty": false,
-  "rev": "ee4ba823d46602f8156c80db273f2fec108caf1c",
+  "rev": "5a3ac7c3809963f0d90b5f78d93aeebdb27b2f0c",
   "tree": "9ac54d5ac3507d1f995c5360221b46e84c69dcdf"
  },
  "model": "module",
@@ -28,7 +28,7 @@
  "results": [
   {
    "from": {
-    "rev": "d719848b46d63e57480af9eef55e3d0163b78cc9",
+    "rev": "2835a3e835aa238e4918ac488c16e42c470fed41",
     "run": "example-1"
    },
    "id": "tests/test_calc.py::test_lim",
@@ -41,7 +41,7 @@
    {
     "candidate": false,
     "code": "dependency-changed",
-    "duration_s": 0.0,
+    "duration_s": 0.001,
     "failed_before": 0,
     "id": "tests/test_calc.py::test_add_again",
     "reasons": [
@@ -52,7 +52,7 @@
      }
     ],
     "recorded": {
-     "rev": "d719848b46d63e57480af9eef55e3d0163b78cc9",
+     "rev": "2835a3e835aa238e4918ac488c16e42c470fed41",
      "run": "example-1"
     },
     "verdict": "affected"
@@ -60,7 +60,7 @@
    {
     "candidate": false,
     "code": "dependency-changed",
-    "duration_s": 0.001,
+    "duration_s": 0.002,
     "failed_before": 0,
     "id": "tests/test_calc.py::test_add",
     "reasons": [
@@ -71,7 +71,7 @@
      }
     ],
     "recorded": {
-     "rev": "d719848b46d63e57480af9eef55e3d0163b78cc9",
+     "rev": "2835a3e835aa238e4918ac488c16e42c470fed41",
      "run": "example-1"
     },
     "verdict": "affected"
@@ -79,7 +79,7 @@
    {
     "candidate": false,
     "code": "unseen-input",
-    "duration_s": 0.009,
+    "duration_s": 0.07,
     "failed_before": 0,
     "id": "tests/test_time.py::test_child",
     "reasons": [
@@ -89,7 +89,7 @@
      }
     ],
     "recorded": {
-     "rev": "d719848b46d63e57480af9eef55e3d0163b78cc9",
+     "rev": "2835a3e835aa238e4918ac488c16e42c470fed41",
      "run": "example-1"
     },
     "verdict": "unknown"
