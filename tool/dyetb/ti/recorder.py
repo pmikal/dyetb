@@ -70,6 +70,7 @@ class Recorder:
         self.tmp = tuple({os.path.realpath(p) + os.sep for p in ("/tmp", "/var/tmp", os.environ.get("TMPDIR", "/tmp"))})
         self.put({"k": "head", "format": RECORD_FORMAT, "contract": CONTRACT, "worker": self.worker, "pid": os.getpid(),
                   "started": round(time.time(), 3), "meta": json.loads(META or "{}"), "env": environment(self.root, config.invocation_params.args)})
+        self.importing, self.imports, self.hooks = 0, {}, self.new("hooks")
         self.base = self.new("process")
         self.stack = [self.base]
 
@@ -102,8 +103,13 @@ class Recorder:
                         mon.set_local_events(self.tool, code, ev.PY_START)
                     elif self.rel(code.co_filename) is not None:
                         self.stack[-1]["codes"].add(code)
-                        self.fired.append(code)
                         self.called(code, sys._getframe(1).f_back)
+                        if code.co_name == MODULE:      # what runs until it returns is part of importing it
+                            mon.set_local_events(self.tool, code, ev.PY_RETURN)
+                            self.importing += 1
+                            self.rearm()
+                            return disable
+                        self.fired.append(code)
                         mon.set_local_events(self.tool, code, self.events)
                         self.watched(code)
                     return disable
@@ -130,6 +136,11 @@ class Recorder:
                     self.fired.append(code)
                     self.called(code, sys._getframe(1).f_back)
                     return disable
+                def on_return(code, offset, value):
+                    self.importing -= 1
+                    self.rearm()
+                    return disable
+                mon.register_callback(self.tool, ev.PY_RETURN, on_return)
                 for t, cb in ((self.find, on_find), (self.tool, on_run)):
                     mon.register_callback(t, ev.PY_START, cb)
                     mon.register_callback(t, ev.PY_RESUME, cb)
@@ -231,7 +242,7 @@ class Recorder:
             if p.endswith(".py") and self.pytest_calls():
                 return      # an import: seen as units
             rel = p[len(self.root):].replace(os.sep, "/")
-            if rel.startswith((".git/", ".dyetb/", ".pytest_cache/", "pytest-cache-files-")):
+            if rel.startswith((".git/", ".dyetb/", ".pytest_cache/", "pytest-cache-files-", ".hypothesis/")):
                 if rel.startswith(".git/"):
                     self.flag(c, "reads-git")
                 return
@@ -252,15 +263,40 @@ class Recorder:
 
     def called(self, what, f):
         """Remember which project function reached `what`: a code object, or ("d", file), ("e", variable), ("x", flag)."""
+        start = f
         for _ in range(25):
             if f is None:
-                return
+                break
             c = f.f_code
             if self.files.get(c.co_filename) is not None:
                 if what is not c:
                     self.edges.setdefault(c, set()).add(what)
+                break
+            f = f.f_back
+        else:
+            f = None
+        if self.importing > 0 or len(self.stack) == 1:
+            self.outside(what, start, f)
+
+    def outside(self, what, f, near):
+        """What runs in no test of its own: it belongs to the module being imported, wherever that import was started from;
+        else, before and between tests, to all tests (a conftest's hooks)."""
+        while self.importing > 0 and f is not None:
+            if f.f_code.co_name == MODULE and self.files.get(f.f_code.co_filename) is not None:
+                self.credit(self.imports.setdefault(self.files[f.f_code.co_filename], self.new("import")), what)
                 return
             f = f.f_back
+        if len(self.stack) == 1 and (near is not None or not isinstance(what, tuple)):
+            self.credit(self.hooks, what)
+
+    def credit(self, c, what):
+        if not isinstance(what, tuple):
+            if what.co_name != MODULE:
+                c["codes"].add(what)
+        elif what[0] == "d":
+            c["data"].setdefault(what[1], self.blobs[what[1]])
+        else:
+            c["env" if what[0] == "e" else "flags"].add(what[1])
 
     def watched(self, code):
         """First sight of a function: must each of its calls be looked at? The methods that keep a cache on their own
@@ -300,9 +336,36 @@ class Recorder:
         elif what == "birth" or code.co_qualname.split(".")[-2] in self.makers:
             self.births[i] = c["serial"]
 
+    def reach(self, codes):
+        """(unit ids, facts) of all these functions reached in this process. Follows the recorded calls and, since a call is
+        recorded once per context, names defined in the same file. A module they imported counts, not what its import ran:
+        closure.py adds that."""
+        ids, facts, seen = set(), {"d": {}, "e": set(), "x": set()}, set(codes)
+        todo = list(seen)
+        while todo:
+            c = todo.pop()
+            if isinstance(c, tuple):
+                if c[0] == "d":
+                    facts["d"][c[1]] = self.blobs[c[1]]
+                else:
+                    facts[c[0]].add(c[1])
+                continue
+            r = self.resolve(c)
+            if r is None:
+                continue
+            ids.add(r[0])
+            if r[5] == MODULE and c not in codes:
+                continue
+            facts["x"] |= r[1]
+            more = set(self.edges.get(c, ()))
+            if r[5] != MODULE:
+                more |= {k for n in r[2] for k in self.by_name.get((r[4], n), ())} | self.parts.get(r[0], set())
+            todo += more - seen
+            seen |= more
+        return ids, facts
+
     def put_fills(self):
-        """For each function that fills shared state: all it reached in this process, code, files, variables and flags.
-        Follows the recorded calls and, since a call is recorded once per context, names defined in the same file."""
+        """For each function that fills shared state: all it reached in this process, code, files, variables and flags."""
         for codes in list(self.edges.values()):     # every code object known, so that a unit has all its parts
             for c in codes:
                 if not isinstance(c, tuple):
@@ -310,24 +373,7 @@ class Recorder:
         sure = {self.resolve(c)[0] for c in self.sure}
         units = sure | {u for u, cls in self.lazy.items() if cls is None or cls in self.alive or not self.looked}
         for unit in sorted(units.union(*self.filled.values())):
-            ids, facts, seen = set(), {"d": {}, "e": set(), "x": set()}, set(self.parts[unit])
-            todo = list(seen)
-            while todo:
-                c = todo.pop()
-                if isinstance(c, tuple):
-                    if c[0] == "d":
-                        facts["d"][c[1]] = self.blobs[c[1]]
-                    else:
-                        facts[c[0]].add(c[1])
-                    continue
-                r = self.resolve(c)
-                if r is not None:
-                    ids.add(r[0])
-                    facts["x"] |= r[1]
-                    more = self.edges.get(c, set()) | {k for n in r[2] for k in self.by_name.get((r[4], n), ())} \
-                        | self.parts.get(r[0], set())       # a function and those nested in it are one unit
-                    todo += more - seen
-                    seen |= more
+            ids, facts = self.reach(self.parts[unit])
             self.put({"k": "fill", "u": unit, "s": self.set_id(ids), "d": facts["d"], "e": sorted(facts["e"]), "x": sorted(facts["x"])})
 
     def look(self):
@@ -684,6 +730,7 @@ def _finish(config):
             for label, c in r.ctx.items():
                 r.emit_ctx(label, c)
             r.emit_ctx("process", r.base)
+            r.emit_ctx("hooks", r.hooks)
             r.put_fills()
             module_deps(r)
         r.cost += time.perf_counter() - t

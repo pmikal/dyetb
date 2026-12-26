@@ -557,6 +557,35 @@ def test_a_cache_on_an_object_counts_only_when_the_object_is_shared(repo):
     assert "sub/test_s.py::test_2" not in skip
 
 
+def test_functions_run_while_a_module_is_imported(repo):
+    r = repo({"cfg.py": "import json\ndef load():\n    return helper()\ndef helper():\n    return json.load(open('c.json'))\nX = load()\n", "c.json": "5",
+              "conftest.py": "import cfg\n", "low.py": "def make():\n    return 1\nV = make()\n", "hook/conftest.py":
+              "import low\ndef pytest_configure(config):\n    pass\ndef pytest_collection_modifyitems(items):\n    mark()\ndef mark():\n    low.W = 1\n",
+              "test_a.py": "import cfg, low\ndef test_a():\n    assert cfg.X == 5 and low.V == 1\n", "test_b.py": "import low\ndef test_b():\n    assert low.V == 1\n",
+              "test_c.py": "def test_c():\n    pass\n"})
+    r.record()
+    assert r.plan() == {"test_a", "test_b", "test_c"}
+    r.write({"low.py": "def make():\n    return 2\nV = make()\n"})
+    assert r.plan() == {"test_c"}
+    r.git("checkout", "-q", ".")
+    r.write({"hook/conftest.py": open(os.path.join(r.d, "hook/conftest.py")).read().replace("low.W = 1", "low.W = 2")})
+    assert r.plan() == set()           # its collection hook sees every test of the session
+    r.git("checkout", "-q", ".")
+    r.write({"cfg.py": "import json\ndef load():\n    return helper()\ndef helper():\n    return 6\nX = load()\n"})
+    assert "test_a" not in r.plan()
+    r.git("checkout", "-q", ".")
+    r.write({"c.json": "6"})
+    assert "test_a" not in r.plan()
+
+
+def test_state_filled_by_a_called_function(repo):
+    r = repo({"m.py": "R = {}\ndef load():\n    R.update(a=value())\ndef value():\n    return 1\ndef get():\n    if not R:\n        load()\n    return R['a']\n",
+              "test_m.py": "import m\ndef test_1():\n    assert m.get() == 1\ndef test_2():\n    assert m.get() == 1\n"})
+    r.record()
+    r.write({"m.py": "R = {}\ndef load():\n    R.update(a=value())\ndef value():\n    return 2\ndef get():\n    if not R:\n        load()\n    return R['a']\n"})
+    assert r.plan() == set()
+
+
 def test_which_functions_count_as_caches():
     sys.path.insert(0, TOOL)
     from dyetb.ti.units import FileUnits
@@ -614,3 +643,12 @@ def test_which_functions_count_as_caches():
                 d[1] = build()
         """).encode()).lazy()
     assert got == {"A.rebind": "A", "A.shared_table": None, "A.passed_in": None, "outer": None, "param": None, "alias": None, "memoize": None}
+
+
+def test_a_conftest_hook_counts_for_every_test(repo):
+    r = repo({"conftest.py": "import m\ndef pytest_configure(config):\n    m.start()\n", "m.py": "S = []\ndef start():\n    S.append(value())\ndef value():\n    return 1\n",
+              "test_m.py": "import m\ndef test_1():\n    assert m.S == [1]\n"})
+    r.record()
+    assert r.plan() == {"test_1"}
+    r.write({"m.py": "S = []\ndef start():\n    S.append(value())\ndef value():\n    return 2\n"})
+    assert r.plan() == set()

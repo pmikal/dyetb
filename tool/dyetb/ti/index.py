@@ -142,7 +142,7 @@ class Index:
             elif k == "fill":
                 fills[d["u"]] = (set(sets[d["s"]]), d["d"], set(d["e"]), set(d["x"]))
             elif k == "mods":
-                mods[d["f"]] = d["s"]
+                mods[d["f"]] = d
             elif k == "end":
                 end = d
         if head is None:
@@ -178,7 +178,7 @@ class Index:
             for t in tests:
                 own = ctxs.get(t["c"])
                 f = t["n"].split("::", 1)[0]
-                wide = tuple(sorted(set(t["w"])))
+                wide = tuple(sorted({*t["w"], *(["hooks"] if "hooks" in ctxs else [])}))
                 ck = (f, wide)
                 if ck not in cache:
                     ids, data, ev, fl, dirs, miss = set(), {}, set(), set(), set(), False
@@ -199,7 +199,10 @@ class Index:
                                 ev |= fills[z][2]
                                 fl |= fills[z][3]
                     if f in mods:
-                        ids.update(sets[mods[f]])
+                        ids.update(sets[mods[f]["s"]])
+                        data.update(mods[f]["d"])
+                        ev.update(mods[f]["e"])
+                        fl.update(mods[f]["x"])
                     else:
                         miss = True
                     cache[ck] = (real(ids), data, ev, fl, dirs, miss)

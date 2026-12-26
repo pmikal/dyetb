@@ -139,13 +139,14 @@ class FileUnits:
         cache is an attribute each instance makes for itself, so it matters only where instances outlive a test."""
         if not hasattr(self, "_lazy"):
             self._lazy = {}
+            writes = _Writes(self.tree) if self.tree else None
 
             def visit(body, cls, attrs):
                 for n in body:
                     if isinstance(n, ast.ClassDef):
                         visit(n.body, (cls + "." if cls else "") + n.name, _own_attrs(n))
                     elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        k = _fills(n, attrs)
+                        k = _fills(n, attrs, writes)
                         if k:
                             self._lazy[self.at(min([n.lineno] + [d.lineno for d in n.decorator_list]))] = cls if k == "own" else None
                     else:
@@ -209,6 +210,63 @@ def _new(v):
     return isinstance(v, (ast.Constant, ast.Dict, ast.List, ast.Set, ast.Tuple, ast.ListComp, ast.DictComp, ast.SetComp, ast.JoinedStr))
 
 
+class _Writes:
+    """Which names and attributes the functions of a file store into or change, themselves or through one another."""
+
+    def __init__(self, tree):
+        self.stores, self.calls = {}, {}
+        for fn in ast.walk(tree):
+            if not isinstance(fn, FUNCS):
+                continue
+            st, ca = self.stores.setdefault(fn.name, set()), self.calls.setdefault(fn.name, set())
+            for n in ast.walk(fn):
+                ts = n.targets if isinstance(n, (ast.Assign, ast.Delete)) else [n.target] if isinstance(n, (ast.AnnAssign, ast.AugAssign)) else []
+                if isinstance(n, ast.Call):
+                    ca.add(getattr(n.func, "attr", getattr(n.func, "id", "")))
+                    if isinstance(n.func, ast.Attribute) and n.func.attr in (
+                            "append", "add", "update", "extend", "insert", "setdefault", "__setitem__", "appendleft"):
+                        ts = [n.func.value]
+                for t in ts:
+                    while isinstance(t, ast.Subscript):
+                        t = t.value
+                    if isinstance(t, (ast.Name, ast.Attribute)):
+                        st.add(getattr(t, "attr", getattr(t, "id", "")))
+
+    def by_calls_in(self, body, k):
+        last, seen, todo = k.rsplit(".", 1)[-1], set(), []
+        for b in body:
+            for n in ast.walk(b):
+                if isinstance(n, ast.Call):
+                    if any(ast.unparse(a) == k for a in n.args + [w.value for w in n.keywords]):
+                        return True     # handed to a function that may live anywhere
+                    todo.append(getattr(n.func, "attr", getattr(n.func, "id", "")))
+        while todo:
+            f = todo.pop()
+            if f in seen or f not in self.stores:
+                continue
+            seen.add(f)
+            if last in self.stores[f]:
+                return True
+            todo += self.calls[f]
+        return False
+
+
+def _emptiness(t):
+    """X in the conditions `not X`, `X is None`, `k not in X`, `len(X) == 0`."""
+    out = []
+    for n in ast.walk(t):
+        x = None
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not):
+            x = n.operand
+        elif isinstance(n, ast.Compare) and isinstance(n.ops[0], (ast.Is, ast.Eq)):
+            x = n.left.args[0] if isinstance(n.left, ast.Call) and n.left.args else n.left
+        elif isinstance(n, ast.Compare) and isinstance(n.ops[0], ast.NotIn):
+            x = n.comparators[0]
+        if isinstance(x, (ast.Name, ast.Attribute)):
+            out.append(ast.unparse(x))
+    return out
+
+
 def _item(st):
     """The text of k in `x[k] = v`; the target of `x.a = v`; None for a call such as append."""
     for t in getattr(st, "targets", None) or [getattr(st, "target", None)]:
@@ -219,7 +277,7 @@ def _item(st):
     return None
 
 
-def _fills(fn, own_attrs=()):
+def _fills(fn, own_attrs=(), writes=None):
     """Does this function look at an attribute, item or outer variable, store into it, and make calls only when it was not
     there? The mark of a cache or a once-only step. "own": on attributes each instance makes for itself; "any": on others."""
     def key(n):
@@ -283,6 +341,15 @@ def _fills(fn, own_attrs=()):
     local = set() if kept else made - other
     params |= other         # an object from elsewhere under a local name: like one a caller passed in
     kind = None
+    for n in ast.walk(fn):      # `if not TABLE: load()`: filled by the function it calls
+        if isinstance(n, ast.If) and writes is not None and works(n.body):
+            for k in _emptiness(n.test):
+                if not writes.by_calls_in(n.body, k):
+                    continue
+                if k.startswith("self.") and k.count(".") == 1:
+                    kind = "own" if k[5:] in own_attrs or fn.name != "__init__" else kind
+                elif k.split(".")[0] not in local | params:
+                    return "any"
     for ks, at in looks:
         for k in ks & stored.keys() - {None}:
             if k.split(".")[0] in local:

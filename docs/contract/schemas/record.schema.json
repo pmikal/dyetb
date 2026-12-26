@@ -285,13 +285,32 @@
     "s": {
      "type": "integer",
      "minimum": 0,
-     "description": "set of import-time units it can reach"
+     "description": "units it can reach by import, with the functions those imports ran"
+    },
+    "d": {
+     "type": "object",
+     "description": "data files read while they were imported"
+    },
+    "e": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "x": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
     }
    },
    "required": [
     "k",
     "f",
-    "s"
+    "s",
+    "d",
+    "e",
+    "x"
    ]
   },
   {

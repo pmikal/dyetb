@@ -62,5 +62,29 @@ def module_deps(r):
     for t in others:
         explained |= forward(t)
     orphan = loaded - explained
+    # what importing a module ran beyond its own statements (`X = load()`): whichever test file imported it first, every
+    # test that has the module depends on that
+    ran = {}
+    for rel, c in r.imports.items():
+        r.close_ctx(c)
+        ran[rel] = c["ids"], {"d": c["data"], "e": c["env"], "x": c["flags"]}
+        for u in c["uses"]:
+            ids, facts = r.reach(r.parts[u])
+            ran[rel][0].update(ids)
+            for k in "dex":
+                ran[rel][1][k].update(facts[k])
+    if r.kind != "sys.monitoring":      # not known by import: all that a module's own code reached
+        roots = {}
+        for code, got in list(r.codes.items()):
+            if got is not None and (got[5] == MODULE or got[5].startswith("pytest_")):
+                roots.setdefault(got[4], set()).add(code)
+        ran = {rel: r.reach(codes) for rel, codes in roots.items()}
     for t, deps in own.items():
-        r.put({"k": "mods", "f": t, "s": r.set_id({r.unit(x, MODULE) for x in deps | orphan}), "orphans": len(orphan)})
+        ids, d, e, x = {r.unit(m, MODULE) for m in deps | orphan}, {}, set(), set()
+        for m in (deps | orphan) & ran.keys():
+            more, facts = ran[m]
+            ids |= more
+            d.update(facts["d"])
+            e |= facts["e"]
+            x |= facts["x"]
+        r.put({"k": "mods", "f": t, "s": r.set_id(ids), "orphans": len(orphan), "d": d, "e": sorted(e), "x": sorted(x)})
