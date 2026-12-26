@@ -693,3 +693,56 @@ def test_parsed_files_are_kept_between_runs(repo):
     assert r.plan() == {"test_1", "test_2"}
     r.write({"m.py": m.replace("k + V", "V + k")})
     assert r.plan() == set()
+
+
+def test_an_import_depends_only_on_what_ran_before_it_ended(repo):
+    """conf() is memoized and called at import and by a test that starts a process: that must not reach the other tests."""
+    r = repo({"m.py": "import functools, subprocess, sys\n@functools.lru_cache\ndef conf(k=1):\n    return pick(k)\ndef pick(k):\n    if k == 2:\n        child()\n        return late()\n"
+              "    return early()\ndef early():\n    return 1\ndef late():\n    return 2\ndef child():\n    subprocess.run([sys.executable, '-c', ''], check=True)\nX = conf()\n",
+              "test_m.py": "import m\ndef test_1():\n    assert m.X == 1\ndef test_2():\n    assert m.conf(2) == 2\ndef test_3():\n    assert m.X == 1\n"})
+    r.record()
+    assert r.plan() == {"test_1", "test_3"}
+    src = open(os.path.join(r.d, "m.py")).read()
+    r.write({"m.py": src.replace("return 2", "return 1 + 1")})
+    assert r.plan() == {"test_1", "test_3"}
+    r.write({"m.py": src.replace("return 1\ndef late", "return 3\ndef late")})
+    assert r.plan() == set()
+
+
+def test_a_test_may_take_away_what_the_recorder_uses(repo):
+    """Outcomes are those of a plain run whatever a test replaces, and a test that broke the recorder's view always runs."""
+    r = repo({"m.py": "def f():\n    return 1\ndef g():\n    return 2\ndef h():\n    return 3\n", "test_m.py": """
+        import os, sys, time, m
+        def test_frame(monkeypatch):
+            monkeypatch.delattr(sys, "_getframe")
+            assert m.f() == 1
+        def test_clock(monkeypatch):
+            monkeypatch.setattr(time, "perf_counter", None)
+            assert m.g() == 2
+        def test_path(monkeypatch):
+            def no(*a, **k):
+                raise RuntimeError
+            for n in ("realpath", "relpath"):
+                monkeypatch.setattr(os.path, n, no)
+            import late
+            assert late.V == 1 and m.h() == 3
+        def test_after():
+            import late
+            assert late.V == 1 and m.h() == 3
+        """, "late.py": "V = 1\n"})
+    p = r.cli("record", "--", sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider")
+    assert "4 passed" in p.stdout
+    r.cli("merge", ".dyetb/records")
+    assert r.plan() >= {"test_clock", "test_after"}
+    r.write({"m.py": "def f():\n    return 9\ndef g():\n    return 2\ndef h():\n    return 9\n"})
+    assert r.plan() == {"test_clock"}
+
+
+def test_a_library_that_starts_a_process_when_imported(repo, tmp_path):
+    lib = tmp_path / "site-packages"
+    lib.mkdir()
+    (lib / "somelib.py").write_text("import subprocess, sys\ndef go():\n    subprocess.run([sys.executable, '-c', ''], check=True)\ngo()\n")
+    r = repo({"m.py": "import somelib\n", "own.py": "import somelib\nsomelib.go()\n", "test_a.py": "import m\ndef test_a():\n    pass\n",
+              "test_b.py": "import own\ndef test_b():\n    pass\n", "test_c.py": "import somelib\ndef test_c():\n    somelib.go()\n"})
+    r.record(env={"PYTHONPATH": TOOL + os.pathsep + str(lib)})
+    assert r.plan(env={"PYTHONPATH": TOOL + os.pathsep + str(lib)}) == {"test_a"}

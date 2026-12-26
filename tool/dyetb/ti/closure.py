@@ -67,12 +67,8 @@ def module_deps(r):
     ran = {}
     for rel, c in r.imports.items():
         r.close_ctx(c)
+        r.absorb(c)
         ran[rel] = c["ids"], {"d": c["data"], "e": c["env"], "x": c["flags"]}
-        for u in c["uses"]:
-            ids, facts = r.reach(r.parts[u])
-            ran[rel][0].update(ids)
-            for k in "dex":
-                ran[rel][1][k].update(facts[k])
     if r.kind != "sys.monitoring":      # not known by import: all that a module's own code reached
         roots = {}
         for code, got in list(r.codes.items()):

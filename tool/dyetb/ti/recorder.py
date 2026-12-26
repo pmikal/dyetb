@@ -39,6 +39,7 @@ RANDOM = {"random", "randint", "randrange", "choice", "choices", "shuffle", "sam
           "urandom", "token_hex", "token_bytes", "token_urlsafe", "default_rng", "rand", "randn"}
 PROBE = {"exists", "is_file", "is_dir", "isfile", "isdir", "stat", "lstat", "getmtime", "getsize", "access"}
 CO_GENERATED = "<"
+_frame, _clock = sys._getframe, time.perf_counter       # a test may replace these
 
 
 class Recorder:
@@ -57,7 +58,7 @@ class Recorder:
         self.tests, self.reports, self.items = {}, {}, {}
         self.kind = "none"
         self.busy = threading.local()
-        self.cost, self.t0 = 0.0, time.perf_counter()
+        self.cost, self.t0 = 0.0, _clock()
         self.collected, self.collect_failed = 0, []
         name = "%s-%s-%d.jsonl" % (os.environ.get("DYETB_RECORD_RUN", "run"), self.worker or "main", os.getpid())
         os.makedirs(OUT, exist_ok=True)
@@ -66,10 +67,12 @@ class Recorder:
         from .envid import environment
         self.libs = tuple(os.path.realpath(p) + os.sep for p in {
             sysconfig.get_paths()[k] for k in ("stdlib", "platstdlib", "purelib", "platlib")} | {sys.prefix, sys.base_prefix})
+        self.std = tuple(sysconfig.get_paths()[k].replace(os.sep, "/") + "/" for k in ("stdlib", "platstdlib"))
         self.tmp = tuple({os.path.realpath(p) + os.sep for p in ("/tmp", "/var/tmp", os.environ.get("TMPDIR", "/tmp"))})
         self.put({"k": "head", "format": RECORD_FORMAT, "contract": CONTRACT, "worker": self.worker, "pid": os.getpid(),
                   "started": round(time.time(), 3), "meta": json.loads(META or "{}"), "env": environment(self.root, config.invocation_params.args)})
         self.parsed = ParseCache(os.path.join(self.root, ".dyetb", "cache", "parsed-%d.%d.json" % sys.version_info[:2]))
+        self.seq = {}       # what was seen, in the order of first sight
         self.importing, self.imports, self.hooks = 0, {}, self.new("hooks")
         self.base = self.new("process")
         self.stack = [self.base]
@@ -98,12 +101,13 @@ class Recorder:
                 self.events = ev.PY_START | ev.PY_RESUME
                 env = {getattr(os._Environ, n).__code__ for n in ("__getitem__", "__contains__")}
 
+                # frame 0 is the handler, 1 is quiet()'s, 2 the project's function
                 def on_find(code, offset):
                     if code in env:
                         mon.set_local_events(self.tool, code, ev.PY_START)
                     elif self.rel(code.co_filename) is not None:
                         self.stack[-1]["codes"].add(code)
-                        self.called(code, sys._getframe(1).f_back)
+                        self.called(code, _frame(2).f_back)
                         if code.co_name == MODULE:      # what runs until it returns is part of importing it
                             mon.set_local_events(self.tool, code, ev.PY_RETURN)
                             self.importing += 1
@@ -117,11 +121,11 @@ class Recorder:
                 def on_run(code, offset):
                     if code in env:
                         try:
-                            k = sys._getframe(1).f_locals.get("key")
+                            k = _frame(2).f_locals.get("key")
                             if self.wanted_env():
                                 k = k if isinstance(k, str) else "?"
                                 self.stack[-1]["env"].add(k)
-                                self.called(("e", k), sys._getframe(1))
+                                self.called(("e", k), _frame(2))
                         except Exception:  # noqa: BLE001
                             self.stack[-1]["env"].add("?")
                         return None
@@ -129,19 +133,30 @@ class Recorder:
                         c = self.stack[-1]
                         if code not in c["codes"]:
                             c["codes"].add(code)
-                            self.called(code, sys._getframe(1).f_back)
-                        self.whose(code, sys._getframe(1))
+                            self.called(code, _frame(2).f_back)
+                        self.whose(code, _frame(2))
                         return None
                     self.stack[-1]["codes"].add(code)
                     self.fired.append(code)
-                    self.called(code, sys._getframe(1).f_back)
+                    self.called(code, _frame(2).f_back)
                     return disable
                 def on_return(code, offset, value):
-                    self.importing -= 1
+                    self.importing = max(0, self.importing - 1)
+                    c = self.imports.get(self.files.get(code.co_filename))
+                    if c is not None:
+                        c["until"] = len(self.seq)
                     self.rearm()
                     return disable
-                mon.register_callback(self.tool, ev.PY_RETURN, on_return)
-                for t, cb in ((self.find, on_find), (self.tool, on_run)):
+                def quiet(cb):
+                    """An error in here would surface in the test. None, not DISABLE: the function reports again next time."""
+                    def run(*a):
+                        try:
+                            return cb(*a)
+                        except Exception:  # noqa: BLE001
+                            self.stack[-1]["flags"].add("capture-error")
+                    return run
+                mon.register_callback(self.tool, ev.PY_RETURN, quiet(on_return))
+                for t, cb in ((self.find, quiet(on_find)), (self.tool, quiet(on_run))):
                     mon.register_callback(t, ev.PY_START, cb)
                     mon.register_callback(t, ev.PY_RESUME, cb)
                 mon.set_events(self.find, self.events)
@@ -149,9 +164,12 @@ class Recorder:
             self.kind = "sys.settrace"
 
             def tr(frame, event, arg):
-                self.stack[-1]["codes"].add(frame.f_code)
-                if self.rel(frame.f_code.co_filename) is not None:
-                    self.called(frame.f_code, frame.f_back)
+                try:
+                    self.stack[-1]["codes"].add(frame.f_code)
+                    if self.rel(frame.f_code.co_filename) is not None:
+                        self.called(frame.f_code, frame.f_back)
+                except Exception:  # noqa: BLE001
+                    self.stack[-1]["flags"].add("capture-error")
             self.tr = tr
             threading.settrace(tr)
             sys.settrace(tr)
@@ -159,7 +177,7 @@ class Recorder:
 
     def wanted_env(self):
         """A read by the project or a library, not by pytest or this recorder themselves."""
-        f = sys._getframe(3)
+        f = _frame(4)
         while f is not None and f.f_code.co_filename.startswith(("<frozen", os.path.dirname(os.__file__) + os.sep + "os.py")) or (
                 f is not None and f.f_code.co_filename.endswith(("_collections_abc.py", "/os.py"))):
             f = f.f_back
@@ -201,19 +219,32 @@ class Recorder:
             elif event == "sqlite3.connect":
                 if str(args[0]) not in (":memory:", "") and not os.path.realpath(str(args[0])).startswith(self.tmp):
                     self.flag(c, "database")
-            else:
+            elif not self.own_errand():
                 self.flag(c, "subprocess")
         except Exception:  # noqa: BLE001  (an unreadable event: the context is not fully known)
             self.stack[-1]["flags"].add("capture-error")
         finally:
             self.busy.on = False
 
+    def own_errand(self):
+        """A process that cannot run project code: started by a library while that library itself is imported, or by the
+        standard library to learn about the machine (platform, ctypes.util)."""
+        f = _frame(2)
+        while f is not None:
+            n = f.f_code.co_filename.replace(os.sep, "/")
+            if n.startswith("<frozen importlib") or n.endswith(("/ctypes/util.py", "/platform.py")) and n.startswith(self.std):
+                return True
+            if self.files.get(f.f_code.co_filename) is not None:
+                return False
+            f = f.f_back
+        return False
+
     def flag(self, c, name):
         c["flags"].add(name)
-        self.called(("x", name), sys._getframe(1))
+        self.called(("x", name), _frame(1))
 
     def pytest_calls(self):
-        f = sys._getframe(1)
+        f = _frame(1)
         while f is not None and f.f_code.co_filename == __file__:
             f = f.f_back
         for _ in range(12):
@@ -256,13 +287,14 @@ class Recorder:
                         c["data"][rel] = self.blobs[rel] = blob_sha(fh.read())
                 except OSError:
                     c["data"][rel] = self.blobs[rel] = "absent"
-                f = sys._getframe(1)
+                f = _frame(1)
                 self.called(("d", rel), f)
         elif not p.startswith(self.libs) and not p.startswith(self.tmp) and not self.pytest_calls():
             self.flag(c, "external-file")
 
     def called(self, what, f):
         """Remember which project function reached `what`: a code object, or ("d", file), ("e", variable), ("x", flag)."""
+        self.seq.setdefault(what, len(self.seq))
         start = f
         for _ in range(25):
             if f is None:
@@ -315,7 +347,7 @@ class Recorder:
             elif name.endswith(".__init__"):
                 self.watch[code] = "birth" if name.split(".")[-2] in self.makers else "later"
             if code in self.watch:
-                self.whose(code, sys._getframe(2))
+                self.whose(code, _frame(3))
         finally:
             self.busy.on = was
 
@@ -335,10 +367,10 @@ class Recorder:
         elif what == "birth" or code.co_qualname.split(".")[-2] in self.makers:
             self.births[i] = c["serial"]
 
-    def reach(self, codes):
+    def reach(self, codes, until=None):
         """(unit ids, facts) of all these functions reached in this process. Follows the recorded calls and, since a call is
         recorded once per context, names defined in the same file. A module they imported counts, not what its import ran:
-        closure.py adds that."""
+        closure.py adds that. until: leave out what was first seen later than this (an import cannot depend on it)."""
         ids, facts, seen = set(), {"d": {}, "e": set(), "x": set()}, set(codes)
         todo = list(seen)
         while todo:
@@ -359,9 +391,22 @@ class Recorder:
             more = set(self.edges.get(c, ()))
             if r[5] != MODULE:
                 more |= {k for n in r[2] for k in self.by_name.get((r[4], n), ())} | self.parts.get(r[0], set())
+            if until is not None:
+                more = {k for k in more if self.seq.get(k, -1) < until}
             todo += more - seen
             seen |= more
         return ids, facts
+
+    def absorb(self, c):
+        """What filled the shared state that an import read, as far as it had run when the import ended, becomes its own.
+        What later calls of the same functions reach does not concern it."""
+        until = c.get("until")
+        ids, facts = self.reach({k for u in c["uses"] for k in self.parts.get(u, ()) if until is None or self.seq.get(k, -1) < until}, until)
+        c["ids"] |= ids
+        c["data"] = {**facts["d"], **c["data"]}
+        c["env"] |= facts["e"]
+        c["flags"] |= facts["x"]
+        c["uses"] = set()
 
     def put_fills(self):
         """For each function that fills shared state: all it reached in this process, code, files, variables and flags."""
@@ -378,14 +423,14 @@ class Recorder:
     def look(self):
         """Between two tests: the project classes that have living instances (they can carry a cache from test to test).
         As often as 2% of the time so far allows. Nothing is collected: that could change what a test sees."""
-        t = time.perf_counter()
+        t = _clock()
         if self.looked and self.look_s > 0.02 * (t - self.t0):
             return
         for c in {type(o) for o in gc.get_objects()} - self.types:
             self.types.add(c)
             self.alive.update(b.__qualname__ for b in c.__mro__ if b is not object)
         self.looked += 1
-        self.look_s += time.perf_counter() - t
+        self.look_s += _clock() - t
 
     # ---- contexts -------------------------------------------------------------------------------
     def rearm(self):
@@ -398,11 +443,15 @@ class Recorder:
                 self.mon.set_local_events(self.tool, code, self.events)
 
     def push(self, ctx):
+        if len(self.stack) == 1:
+            self.importing = 0      # no import is under way here; one that failed never returned
         self.stack.append(ctx)
         self.rearm()
 
     def pop(self):
         c = self.stack.pop()
+        if c["name"].startswith("collect:"):
+            c["until"] = len(self.seq)
         self.rearm()
         return c
 
@@ -527,6 +576,8 @@ class Recorder:
     def emit_ctx(self, label, c):
         """A context is written once; written again only when it has grown (a wide fixture's teardown)."""
         self.close_ctx(c)
+        if "until" in c:
+            self.absorb(c)
         sig = tuple(len(c[k]) for k in ("ids", "uses", "data", "env", "flags", "dirs"))
         if c.get("sig") == sig:
             return c["cid"]
@@ -561,14 +612,14 @@ def _safe(fn):
     def run(*a, **k):
         if R is None or R.error:
             return None
-        t = time.perf_counter()
+        t = _clock()
         try:
             return fn(*a, **k)
         except Exception as e:  # noqa: BLE001
             R.error = "%s: %s" % (type(e).__name__, e)
             return None
         finally:
-            R.cost += time.perf_counter() - t
+            R.cost += _clock() - t
     return run
 
 
@@ -668,11 +719,11 @@ def pytest_runtest_protocol(item, nextitem):
     nid = _nid(item.nodeid)
     ctx = R.new(nid)
     _safe(R.push)(ctx)
-    t0 = time.perf_counter()
+    t0 = _clock()
     try:
         yield
     finally:
-        dur = time.perf_counter() - t0
+        dur = _clock() - t0
         _safe(R.pop)()
         _safe(_end_test)(nid, ctx, dur)
 
@@ -719,7 +770,7 @@ def _finish(config):
         return
     r = R
     try:
-        t = time.perf_counter()
+        t = _clock()
         r.stop()
         if r.error is None:
             from .closure import module_deps
@@ -730,7 +781,7 @@ def _finish(config):
             r.put_fills()
             module_deps(r)
             r.parsed.save()
-        r.cost += time.perf_counter() - t
+        r.cost += _clock() - t
     except Exception as e:  # noqa: BLE001
         r.error = "%s: %s" % (type(e).__name__, e)
     r.put({"k": "end", "tests": len(r.tests), "collected": r.collected, "collect_failed": r.collect_failed,
