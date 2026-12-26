@@ -9,6 +9,8 @@ import sys
 import pytest
 from test_ti_layer import TOOL, Repo
 
+sys.path.insert(0, str(TOOL))      # some tests here import dyetb themselves
+
 pytestmark = pytest.mark.skipif(sys.version_info < (3, 12), reason="records through sys.monitoring")
 SRC = """
     def price(n, unit):
@@ -364,8 +366,7 @@ def test_verify_says_detected_by_proposed(shop):
     assert json.load(open(os.path.join(r.d, ".dyetb/v.json")))["results"][0]["class"] == "survived_subset"
 
 
-def test_order_takes_functions_in_turn_and_settings_last(monkeypatch):
-    monkeypatch.syspath_prepend(str(TOOL))
+def test_order_takes_functions_in_turn_and_settings_last():
     from dyetb.mutants import FileModel
     from dyetb.ti.breaks import order
     m = FileModel("a.py", "def f(a, b):\n    x = a + b\n    y = a - b\n    timeout = a * b\n    return x, y, timeout\ndef g(a):\n    z = a + 1\n    return z\n")
