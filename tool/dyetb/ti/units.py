@@ -134,6 +134,13 @@ class FileUnits:
             return self.spans[lo - 1][2]
         return MODULE
 
+    def lazy(self):
+        """The units that look like a fill-once cache (_fills)."""
+        if not hasattr(self, "_lazy"):
+            self._lazy = {self.at(min([n.lineno] + [d.lineno for d in n.decorator_list])) for n in ast.walk(self.tree)
+                          if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and _fills(n)} - {MODULE} if self.tree else set()
+        return self._lazy
+
     def referring(self, names):
         """The units whose text holds one of `names` as a word, in code, strings or comments."""
         if not names:
@@ -147,3 +154,35 @@ class FileUnits:
                     if a <= i <= b and i <= a + 40:
                         out.add(MODULE) if i == a else None
         return out
+
+
+def _fills(fn):
+    """Does this function store into an attribute, item or free variable that it also looks at first? The mark of a cache."""
+    def key(n):
+        while isinstance(n, ast.Subscript):
+            n = n.value
+        return ast.unparse(n) if isinstance(n, (ast.Attribute, ast.Name)) else None
+    stored, seen = set(), set()
+    for n in ast.walk(fn):
+        ts = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, (ast.AnnAssign, ast.AugAssign)) else []
+        stored |= {key(t) for t in ts if isinstance(t, (ast.Attribute, ast.Subscript))}
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            if n.func.attr == "setdefault":
+                stored.add(key(n.func.value))
+                seen.add(key(n.func.value))
+            if n.func.attr in ("append", "add", "update", "extend", "insert"):
+                stored.add(key(n.func.value))
+            if n.func.attr in ("get", "pop"):
+                seen.add(key(n.func.value))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("hasattr", "getattr", "setattr") and len(n.args) > 1:
+            if isinstance(n.args[1], ast.Constant):
+                (stored if n.func.id == "setattr" else seen).add("%s.%s" % (key(n.args[0]), n.args[1].value))
+            else:
+                (stored if n.func.id == "setattr" else seen).add(key(n.args[0]))
+        looks = [n.test] if isinstance(n, (ast.If, ast.IfExp, ast.While)) else n.values if isinstance(n, ast.BoolOp) else \
+            n.body if isinstance(n, ast.Try) else []
+        for t in looks:
+            seen |= {key(x) for x in ast.walk(t) if isinstance(x, (ast.Attribute, ast.Subscript, ast.Name))}
+    nested = any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) for n in ast.walk(fn) if n is not fn)
+    own = set() if nested else {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    return bool((stored & seen) - own - {None})         # a container the function made itself lasts no longer than the call

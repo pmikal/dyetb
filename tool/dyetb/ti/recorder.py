@@ -15,7 +15,8 @@ code object once per context; before 3.12 sys.settrace call events, only when no
 
 Shared state. A function memoized by functools, or one that writes a module global, runs once per process and
 is then only read. A context that names such a function or global also depends on what the filling context
-ran. Other shared state (objects mutated in place) is not seen: the contract says so (`state` model)."""
+ran. A function that looks at a container or attribute and fills it (`if k not in self.cache: ...`) counts with all it
+has reached so far in the process. An object changed by one function and read by another is not seen (contract, limits)."""
 import atexit
 import dis
 import json
@@ -48,6 +49,7 @@ class Recorder:
         self.files, self.funits, self.unit_ids, self.sets, self.ctx = {}, {}, {}, {}, {}
         self.codes, self.memo, self.filled = {}, {}, {}
         self.fired, self.archives = [], {}
+        self.edges, self.lazy, self.by_name, self.blobs = {}, {}, {}, {}
         self.stack = []
         self.tests, self.reports, self.items = {}, {}, {}
         self.kind = "none"
@@ -97,6 +99,7 @@ class Recorder:
                     elif self.rel(code.co_filename) is not None:
                         self.stack[-1]["codes"].add(code)
                         self.fired.append(code)
+                        self.called(code, sys._getframe(1).f_back)
                         mon.set_local_events(self.tool, code, self.events)
                     return disable
 
@@ -111,6 +114,7 @@ class Recorder:
                         return None
                     self.stack[-1]["codes"].add(code)
                     self.fired.append(code)
+                    self.called(code, sys._getframe(1).f_back)
                     return disable
                 for t, cb in ((self.find, on_find), (self.tool, on_run)):
                     mon.register_callback(t, ev.PY_START, cb)
@@ -121,6 +125,8 @@ class Recorder:
 
             def tr(frame, event, arg):
                 self.stack[-1]["codes"].add(frame.f_code)
+                if self.rel(frame.f_code.co_filename) is not None:
+                    self.called(frame.f_code, frame.f_back)
             self.tr = tr
             threading.settrace(tr)
             sys.settrace(tr)
@@ -218,11 +224,43 @@ class Recorder:
             elif rel not in c["data"]:
                 try:
                     with open(p, "rb") as fh:
-                        c["data"][rel] = blob_sha(fh.read())
+                        c["data"][rel] = self.blobs[rel] = blob_sha(fh.read())
                 except OSError:
-                    c["data"][rel] = "absent"
+                    c["data"][rel] = self.blobs[rel] = "absent"
+                f = sys._getframe(1)
+                self.called(rel, f)
         elif not p.startswith(self.libs) and not p.startswith(self.tmp) and not self.pytest_calls():
             c["flags"].add("external-file")
+
+    def called(self, what, f):
+        """Remember which project function `what` (a code object, or the path of a data file) was reached from."""
+        for _ in range(25):
+            if f is None:
+                return
+            c = f.f_code
+            if self.files.get(c.co_filename) is not None:
+                if what is not c:
+                    self.edges.setdefault(c, set()).add(what)
+                return
+            f = f.f_back
+
+    def put_fills(self):
+        """For each fill-once function: all it reached in this process, code and data files. Follows the recorded calls
+        and, since a call is recorded once per context, names defined in the same file."""
+        for unit, code in self.lazy.items():
+            ids, data, seen, todo = set(), {}, {code}, [code]
+            while todo:
+                c = todo.pop()
+                if isinstance(c, str):
+                    data[c] = self.blobs[c]
+                    continue
+                r = self.resolve(c)
+                if r is not None:
+                    ids.add(r[0])
+                    more = self.edges.get(c, set()) | {k for n in r[2] for k in self.by_name.get((r[4], n), ())}
+                    todo += more - seen
+                    seen |= more
+            self.put({"k": "fill", "u": unit, "s": self.set_id(ids), "d": data})
 
     # ---- contexts -------------------------------------------------------------------------------
     def rearm(self):
@@ -311,8 +349,12 @@ class Recorder:
                 marks = ({"clock"} if names & CLOCK else set()) | ({"random"} if names & RANDOM else set()) \
                     | ({"fs-probe"} if names & PROBE else set())
                 got = (self.unit(rel, name), marks if name != MODULE else set(), names, {(rel, w) for w in writes}, rel, name)
-                if name != MODULE and _memoized(fu, name):
-                    got[3].add((None, name.split("#")[0].rsplit(".", 1)[-1]))
+                if name != MODULE:
+                    if _memoized(fu, name):
+                        got[3].add((None, name.split("#")[0].rsplit(".", 1)[-1]))
+                    self.by_name.setdefault((rel, name.split("#")[0].rsplit(".", 1)[-1]), set()).add(code)
+                    if name in fu.lazy():
+                        self.lazy[got[0]] = code
             self.codes[code] = got
         return got
 
@@ -374,7 +416,7 @@ class Recorder:
         c["sig"] = sig
         self.ncid = c["cid"] = c.get("cid", getattr(self, "ncid", -1) + 1) if "cid" in c else getattr(self, "ncid", -1) + 1
         self.put({"k": "ctx", "i": c["cid"], "n": label, "s": self.set_id(ids), "d": data, "e": sorted(env),
-                  "x": sorted(flags), "l": sorted(dirs)})
+                  "x": sorted(flags), "l": sorted(dirs), "z": sorted(ids & self.lazy.keys())})
         return c["cid"]
 
 
@@ -576,6 +618,7 @@ def _finish(config):
             for label, c in r.ctx.items():
                 r.emit_ctx(label, c)
             r.emit_ctx("process", r.base)
+            r.put_fills()
             module_deps(r)
         r.cost += time.perf_counter() - t
     except Exception as e:  # noqa: BLE001

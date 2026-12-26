@@ -197,6 +197,13 @@
       "type": "string"
      },
      "description": "folders listed"
+    },
+    "z": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     },
+     "description": "units it ran that look like a fill-once cache"
     }
    },
    "required": [
@@ -324,6 +331,31 @@
     "mechanism",
     "error",
     "ended"
+   ]
+  },
+  {
+   "properties": {
+    "k": {
+     "const": "fill"
+    },
+    "u": {
+     "type": "integer",
+     "description": "unit of a fill-once function"
+    },
+    "s": {
+     "type": "integer",
+     "description": "set of all units it reached in this process"
+    },
+    "d": {
+     "type": "object",
+     "description": "data files it reached"
+    }
+   },
+   "required": [
+    "k",
+    "u",
+    "s",
+    "d"
    ]
   }
  ]

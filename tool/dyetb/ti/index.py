@@ -113,7 +113,7 @@ class Index:
                     self.db.execute("UPDATE run SET trust='signed' WHERE id=?", (old[0],))
             return {"file": path, "status": "duplicate", "tests": 0}
         head, end, bad = None, None, 0
-        files, units, sets, ctxs, tests, mods, ublob = {}, {}, {}, {}, [], {}, {}
+        files, units, sets, ctxs, tests, mods, fills = {}, {}, {}, {}, [], {}, {}
         for d in _lines(path):
             if d is None:
                 bad += 1
@@ -139,6 +139,8 @@ class Index:
                     ctxs[d["n"]] = d
             elif k == "test":
                 tests.append(d)
+            elif k == "fill":
+                fills[d["u"]] = (set(sets[d["s"]]), d["d"])
             elif k == "mods":
                 mods[d["f"]] = d["s"]
             elif k == "end":
@@ -190,16 +192,24 @@ class Index:
                         ev.update(c["e"])
                         fl.update(c["x"])
                         dirs.update(c["l"])
+                        for z in c.get("z", ()):
+                            if z in fills:
+                                ids.update(fills[z][0])
+                                data.update(fills[z][1])
                     if f in mods:
                         ids.update(sets[mods[f]])
                     else:
                         miss = True
                     cache[ck] = (real(ids), data, ev, fl, dirs, miss)
                 sh, data, ev, fl, dirs, miss = cache[ck]
+                mine, z = set(sets[own["s"]]), tuple(x for x in own.get("z", ()) if x in fills)
+                for x in z:     # a cache found full: what filled it ran in another test
+                    mine |= fills[x][0]
+                    data = {**fills[x][1], **data}
                 aux = json.dumps({"d": {**data, **own["d"]}, "e": sorted(ev | set(own["e"])), "x": sorted(fl | set(own["x"])),
                                   "l": sorted(dirs | set(own["l"]))}, sort_keys=True, separators=(",", ":"))
                 aid = self.one("aux", "sha", hashlib.sha256(aux.encode()).digest()[:16], json=aux)
-                self._obs(t, env, real(sets[own["s"]]), sh, aid, run, head["started"], int(whole and not miss))
+                self._obs(t, env, real(mine), sh, aid, run, head["started"], int(whole and not miss))
         return {"file": path, "status": "merged" if whole else "merged, incomplete", "tests": len(tests), "trust": trust,
                 "run": meta.get("run_id"), "unreadable_lines": bad}
 

@@ -457,3 +457,49 @@ def test_live_output_matches_the_contract(repo):
     check("select-fallback.json", "plan", r.cli("select", "--index", "missing.sqlite", "--json", ok=(3,)).stdout)
     r.cli("record", "--out", ".dyetb/full", "--run-id", "example-2", "--", sys.executable, "-m", "pytest", "-q", ok=(1,), env=e)
     check("measure.json", "measure", r.cli("measure", "--plan", ".dyetb/plan.json", "--records", ".dyetb/full", "--json").stdout)
+
+
+def test_caches_filled_in_place(repo):
+    r = repo({"m.py": """
+        import json
+        class Memo:
+            def __init__(self):
+                self._d = {}
+            def __call__(self, k):
+                if k not in self._d:
+                    self._d[k] = self.make(k)
+                return self._d[k]
+            def make(self, k):
+                return helper(k)
+        def helper(k):
+            return k * 2
+        memo = Memo()
+        CONF = {}
+        def conf():
+            try:
+                return CONF["x"]
+            except KeyError:
+                CONF["x"] = json.load(open("c.json"))
+                return CONF["x"]
+        def memoize(f):
+            seen = {}
+            def inner(x):
+                if x in seen:
+                    return seen[x]
+                seen[x] = f(x)
+                return seen[x]
+            return inner
+        @memoize
+        def slow(x):
+            return x + 1
+        """, "c.json": "5", "test_m.py": "import m\n" + "".join(
+            "def test_%s%d():\n    assert m.%s\n" % (n, i, e) for i in (1, 2) for n, e in (("memo", "memo(2) == 4"), ("conf", "conf() == 5"), ("slow", "slow(1) == 2")))})
+    r.record()
+    src = open(os.path.join(r.d, "m.py")).read()
+    assert len(r.plan()) == 6
+    r.write({"m.py": src.replace("k * 2", "k * 3")})
+    assert not {"test_memo1", "test_memo2"} & r.plan()
+    r.write({"m.py": src.replace("x + 1", "x + 2")})
+    assert not {"test_slow1", "test_slow2"} & r.plan()
+    r.write({"m.py": src, "c.json": "6"})
+    assert not {"test_conf1", "test_conf2"} & r.plan() and "test_memo1" in r.plan()
