@@ -13,7 +13,9 @@ import time
 from .covmap import CovMap, read_lines
 from .engine import NOT_TRIED, UNRELIABLE
 
-ROUNDS = (8, 32)        # tests tried per changed function before the coverage map is made
+# Tests tried per changed function before the coverage map is made: recorded ones, then some that are not in the index
+# (new tests often come with the change they test; how long they take is not known, so they get a round of their own)
+ROUNDS = ((8, False), (16, True), (32, False))
 SCREEN_RUNS = 3         # as check.SCREEN_RUNS: passing runs on unchanged code a detecting test must have
 SHARE = 0.5             # of the time left: the early step never takes more
 
@@ -24,7 +26,8 @@ class Early:
         self.deadline, self.pg, self.run_break, self.timeout_for, self.use_fork = deadline, pg, run_break, timeout_for, use_fork
         self.done, self.tests, self.screened, self.server = {}, {}, set(), None      # done: (file, line) -> result
         self.map = CovMap(clean={}, lines={}, import_only={}, measured_files={}, wall=0.0, startup=0.0)
-        self.info = {"tests_tried": 0, "detected": 0, "rounds": 0}
+        self.first = None       # when the first break was settled, and after how many runs
+        self.info = {"tests_tried": 0, "detected": 0, "rounds": 0, "clean_s": 0.0, "breaks_s": 0.0, "confirm_s": 0.0}
 
     def targets(self, declarations, in_function):
         """(break if every body is covered, statement, unit) of each changed line inside a function."""
@@ -45,27 +48,39 @@ class Early:
         end = time.perf_counter() + SHARE * (self.deadline - time.perf_counter())
         likely = self.ev.likely({u for _, _, u in targets})
         used = {}
-        for size in ROUNDS:
+        fresh = self.ev.new if len(self.ev.new) <= len(self.ev.collected) // 2 else []      # else it is an index of something else
+        for size, unknown in ROUNDS:
             todo = [t for t in targets if (t[0].file, t[0].line) not in self.done]
-            new = {u: pick([t for t in likely.get(u, ()) if t not in used.get(u, ())], size) for u in {t[2] for t in todo}}
+            new = {u: pick([t for t in (fresh if unknown else likely.get(u, ())) if t not in used.get(u, ())], size) for u in {t[2] for t in todo}}
             for u, ts in new.items():
                 used.setdefault(u, set()).update(ts)
             run = sorted({t for ts in new.values() for t in ts} - self.map.clean.keys())
-            if not any(new.values()) or time.perf_counter() >= end:
+            now = time.perf_counter()
+            if now >= end:
                 break
+            if not any(new.values()):
+                continue
             self.info["rounds"] += 1
-            if run and not self._clean(run, end):
-                break
+            if run and not self._timed("clean_s", self._clean, run, now + (end - now) / 4 if unknown else end):
+                continue
             for b, node, u in order(todo):
                 if time.perf_counter() >= end:
                     break
-                self._try(b, node, new.get(u) or ())
-            self._confirm_all()
+                self._timed("breaks_s", self._try, b, node, new.get(u) or ())
+                if self.first is None and self.done:
+                    self._timed("confirm_s", self._confirm_all)     # the others together at the end
+        self._timed("confirm_s", self._confirm_all)
         self.info.update(tests_tried=len(self.map.clean), detected=len(self.done))
+
+    def _timed(self, key, f, *a):
+        t = time.perf_counter()
+        r = f(*a)
+        self.info[key] = round(self.info[key] + time.perf_counter() - t, 2)
+        return r
 
     def _clean(self, tests, end):
         """One run on unchanged code, with coverage: which of them exist, pass, and reach which line."""
-        self.pg.note("index: %d tests that ran the changed functions before" % len(tests))
+        self.pg.note("index: trying %d tests" % len(tests))
         data, src = os.path.join(self.ws.tmp, "early%d.data" % self.info["rounds"]), list(self.changes)
         r = self.ws.run_pytest(nodeids=tests, timeout=max(1.0, end - time.perf_counter()), cov_data=data,
                                cov_include=[self.ws.path(p) for p in src], per_test=True)
@@ -100,8 +115,6 @@ class Early:
         if x["status"] == "caught":
             self.done[(b.file, b.line)] = dict(x, by_index=True)
             self.tests[b.id] = (b, tests)
-            if self.info.get("first_s") is None:
-                self._confirm_all()
 
     def _confirm_all(self):
         """A detecting test counts after the same screening as any judge: SCREEN_RUNS passing runs on unchanged code,
@@ -111,8 +124,8 @@ class Early:
         for k, ts in judges.items():
             if not all(t in self.screened for t in ts):
                 self.tests.pop(self.done.pop(k)["id"])
-        if self.done and self.info.get("first_s") is None:
-            self.info["first_s"] = time.perf_counter()
+        if self.done and self.first is None:
+            self.first = (time.perf_counter(), len(self.ws.counts), sum(self.ws.counts))
 
     def screen(self, tests):
         todo = sorted(set(tests) - self.screened - self.set_aside.keys())
@@ -154,6 +167,16 @@ class Early:
                         continue
                 out.append(rel)
                 break
+        return out
+
+    def to_judge(self, rel, covered):
+        """The first lines of the changed statements that still need reliable tests."""
+        m, out = self.models[rel], set()
+        for ln in self.changes[rel]:
+            if (rel, ln) not in self.done:
+                b, why = m.break_for_line(ln, covered)
+                if b is not None or "uncovered-body" in why:
+                    out.add(m.stmt_start(ln))
         return out
 
     def merge_into(self, cmap):

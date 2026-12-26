@@ -886,11 +886,15 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
             else:
                 pg.phase("index", "tests recorded as running the changed functions")
                 ev.settle(got["collected"], got.get("failed") or {}, list(changes))
+                report["index"]["read_s"] = round(time.perf_counter() - t_i, 2)
                 if stop_first:      # --all-tests asks for every test on every break
                     early = indexed.Early(ws, ev, models, changes, set_aside, deadline, pg, lambda b, ts, prior=(): judge_break(b, ts, prior, early.map),
                                           lambda ts: per_break_timeout(ts, early.map), use_fork)
                     early.run(early.targets(DECLARATIONS, _inside_function), by_worth(early.map))
-                    report["index"]["early"] = {k: v for k, v in early.info.items() if k != "first_s"}
+                    report["index"]["early"] = early.info
+                    if early.first:
+                        tm["first_verdict_s"] = round(early.first[0] - t_start, 2)
+                        report["first_verdict"] = {"pytest_runs": early.first[1], "test_runs": early.first[2]}
                     ctx["breaks"] = list(early.done.values())
                 open_ = early.open_files(DECLARATIONS) if early else list(changes)
                 more = set()
@@ -899,9 +903,9 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
                     report["index"]["files_chosen"] = len(more)
                 if len(open_) < len(changes):       # the import graph is only asked about files with something left to judge
                     n2, w2, _ = graph.select(open_) if open_ else ((), (), {})
-                    ordered = list(dict.fromkeys(narrow + wide)) + sorted(more - set(wide))
-                    narrow = [f for f in ordered if f in more or (f in set(n2) and f in set(narrow))]
-                    wide = [f for f in ordered if f in more or f in set(w2)]
+                    # as without an index: the files that import the code first, the others only for what is left after them
+                    wide = [f for f in list(wide) + sorted(more - set(wide)) if f in more or f in set(w2)]
+                    narrow = [f for f in narrow if f in more or f in set(n2)] or list(wide)
             report["index"].update(mode=ev.mode, why=ev.why)
             tm["index_s"] = round(time.perf_counter() - t_i, 2)
         budget.check(deadline, "choosing tests")
@@ -1007,9 +1011,9 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
         judges = set()
         for rel, sls in stmt.items():
             budget.check(deadline, "choosing the tests to screen")
-            settled = {models[rel].stmt_start(ln) for r, ln in (early.done if early else ()) if r == rel} - {
-                models[rel].stmt_start(ln) for ln in changes[rel] if early and (rel, ln) not in early.done}
-            for sl in sls - settled:
+            if early is not None:       # no judges for a line that is settled or has nothing to break
+                sls = sls & early.to_judge(rel, cmap.covered_lines(rel))
+            for sl in sls:
                 judges |= cmap.tests_for(rel, sl)
         if suite is not None:
             judges.update(cmap.clean)
@@ -1188,13 +1192,12 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
             if early is not None and b.id in early.tests:
                 return early.again(b, tests, prior)
             r = judge_break(b, tests, prior, cmap)
-            if r["status"] in JUDGED:
-                tm.setdefault("first_verdict_s", round(time.perf_counter() - t_start, 2))
+            if r["status"] in JUDGED and "first_verdict_s" not in tm:
+                tm["first_verdict_s"] = round(time.perf_counter() - t_start, 2)
+                report["first_verdict"] = {"pytest_runs": len(ws.counts), "test_runs": sum(ws.counts)}
             return r
 
         tests_of = dict(early.tests) if early else {}
-        if early is not None and early.done:
-            tm["first_verdict_s"] = round(early.info["first_s"] - t_start, 2)
         t_mark = time.perf_counter()
         for b, tests in todo:
             if time.perf_counter() >= deadline:

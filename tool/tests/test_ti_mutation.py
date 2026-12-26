@@ -97,6 +97,16 @@ def test_the_same_verdicts_with_a_current_index_which_alone_can_complete_a_survi
     assert rep["index"]["mode"] == "current" and r.rep["classes"]["survived_complete"] == 0
 
 
+@pytest.mark.parametrize("index", [False, True])
+def test_a_break_that_stops_a_test_file_from_being_imported_is_detected(shop, index):
+    """pytest -x ends at that file and runs nothing: that was reported as "all tests still passed"."""
+    r = shop({**SHOP, "tests/test_imp.py": "from shop import cart\nif cart.label(1) != 2:\n    raise ValueError\ndef test_x():\n    pass\n"})
+    if index:
+        r.record()
+    r.check("--no-cache")
+    assert r.cls[line(r, "shop/cart.py", "n + 1")] == "detected_by_existing", r.rep["verdicts"]
+
+
 def test_index_of_an_older_version_only_orders(shop):
     r = shop()
     r.record()
@@ -168,11 +178,11 @@ def test_flaky_detector_never_settles_a_break(shop, tmp_path, bad):
 
 def test_budget_ends_midway(shop):
     """What the index settled stands, the rest is inconclusive, and the exit is not a pass."""
-    r = shop({**SHOP, "tests/test_slow.py": "import time\nfrom shop import cart\ndef test_slow():\n    time.sleep(120)\n    assert cart.label(1) == 2\n"})
+    r = shop({**SHOP, "tests/test_slow.py": "import time\nfrom shop import cart\ndef test_slow():\n    time.sleep(200)\n    assert cart.label(1) == 2\n"})
     r.cli("record", "--", sys.executable, "-m", "pytest", "-q", "tests/test_cart.py")
     r.cli("merge", ".dyetb/records")
-    rep = r.check("--budget", "45s", "--map-share", "100", ok=(1, 3))
-    assert r.cls[line(r, "shop/cart.py", "n * unit")] == "detected_by_existing"
+    rep = r.check("--budget", "75s", "--map-share", "100", ok=(1, 3))
+    assert r.cls[line(r, "shop/cart.py", "n * unit")] == "detected_by_existing", (rep["index"], rep["timing"], r.out)
     x = r.cls[line(r, "shop/cart.py", "n + 1")]
     assert x == "inconclusive" or (x == "survived_subset" and next(b for b in rep["breaks"] if b["status"] == "survived")["checked_against"]), x
     assert rep["classes"]["survived_complete"] == 0

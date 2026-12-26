@@ -32,7 +32,7 @@ SLOW_WORDS = ("timeout", "deadline", "delay", "interval", "backoff", "ttl", "ver
 class Evidence:
     def __init__(self, path, root, why=None):
         self.path, self.root, self.mode, self.why, self.ix = path, root, "none", [why] if why else [], None
-        self.always, self.failing, self._units, self._rows, self._req = set(), set(), {}, None, {}
+        self.always, self.failing, self._units, self._rows, self._req, self.new = set(), set(), {}, None, {}, []
         if path is None:
             return
         try:
@@ -60,9 +60,10 @@ class Evidence:
         no = self.why.append
         if failed:
             no("%d test files or folders failed to collect" % len(failed))
-        new = self.collected - {n for n, in db.execute("SELECT n FROM test")}
-        if new:
-            no("%d of %d collected tests are not in it" % (len(new), len(self.collected)))
+        had = {n for n, in db.execute("SELECT n FROM test")}
+        self.new = [n for n in collected if n not in had]
+        if self.new:
+            no("%d of %d collected tests are not in it" % (len(self.new), len(self.collected)))
         for rel in changed:
             now, had = self.file_units(rel).units, {}
             for n, h in db.execute("SELECT u.name, u.h FROM unit u JOIN path p ON p.id=u.path WHERE p.p=?", (rel,)):
@@ -116,6 +117,14 @@ class Evidence:
         q = self.ix.db.execute("SELECT u.id, u.name FROM unit u JOIN path p ON p.id=u.path WHERE p.p=?", (rel,))
         return {i for i, n in q if names is None or n in names}
 
+    def _gone(self, rel):
+        now, all_, had = self.file_units(rel).units, set(), set()
+        for i, n, h in self.ix.db.execute("SELECT u.id, u.name, u.h FROM unit u JOIN path p ON p.id=u.path WHERE p.p=? AND u.name!=?", (rel, MODULE)):
+            all_.add(i)
+            if now.get(n) != h:
+                had.add(i)
+        return had or all_
+
     def _holding(self, ids):
         """{test: (own, obs row)} of the observations that hold one of `ids`; the newest one per test."""
         if self._rows is None:
@@ -129,10 +138,11 @@ class Evidence:
         return out
 
     def likely(self, wanted):
-        """{(rel, unit): [test]} most likely detector first: detected a break of it before, few units, short."""
+        """{(rel, unit): [test]} most likely detector first: detected a break of it before, few units, short.
+        A function that is not in the index (new, renamed) gets the tests of the functions of its file that changed or went."""
         if self.ix is None:
             return {}
-        ids = {k: self._ids(k[0], {k[1]}) for k in wanted}
+        ids = {k: self._ids(k[0], {k[1]}) or self._gone(k[0]) for k in wanted}
         every = set().union(*ids.values()) if ids else set()
         if not every:
             return {}
