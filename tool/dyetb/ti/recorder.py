@@ -17,6 +17,7 @@ Shared state. A function memoized by functools, or one that writes a module glob
 is then only read. A context that names such a function or global also depends on what the filling context
 ran. Other shared state (objects mutated in place) is not seen: the contract says so (`state` model)."""
 import atexit
+import dis
 import json
 import os
 import re
@@ -62,7 +63,7 @@ class Recorder:
             sysconfig.get_paths()[k] for k in ("stdlib", "platstdlib", "purelib", "platlib")} | {sys.prefix, sys.base_prefix})
         self.tmp = tuple({os.path.realpath(p) + os.sep for p in ("/tmp", "/var/tmp", os.environ.get("TMPDIR", "/tmp"))})
         self.put({"k": "head", "format": RECORD_FORMAT, "contract": CONTRACT, "worker": self.worker, "pid": os.getpid(),
-                  "started": round(time.time(), 3), "meta": json.loads(META or "{}"), "env": environment(self.root),
+                  "started": round(time.time(), 3), "meta": json.loads(META or "{}"), "env": environment(self.root, config.invocation_params.args),
                   "args": [str(a) for a in config.invocation_params.args]})
         self.base = self.new("process")
         self.stack = [self.base]
@@ -382,8 +383,13 @@ AUDIT = {"open", "os.listdir", "os.scandir", "socket.connect", "socket.getaddrin
          "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.fork", "os.forkpty", "os.spawn", "sqlite3.connect"}
 
 
+GLOBAL_OPS = tuple(dis.opmap[n] for n in ("STORE_GLOBAL", "DELETE_GLOBAL"))
+
+
 def _global_writes(code):
-    import dis
+    ops = code.co_code[::2]
+    if not any(o in ops for o in GLOBAL_OPS):       # disassembling every function cost more than all the rest
+        return ()
     return {i.argval for i in dis.get_instructions(code) if i.opname in ("STORE_GLOBAL", "DELETE_GLOBAL")}
 
 

@@ -20,7 +20,7 @@ import sys
 from dataclasses import dataclass, field
 
 FILE_NAME = ".dyetb.toml"
-TOP_KEYS = {"source", "roots", "arid_calls", "disable_rules", "test_timeout"}
+TOP_KEYS = {"reuse_env", "source", "roots", "arid_calls", "disable_rules", "test_timeout"}
 ROOT_KEYS = {"path", "command", "cwd"}
 DEFAULT_COMMAND = ("python", "-m", "pytest")
 _OUR_PYTHON = {"python", "python3"}

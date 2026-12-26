@@ -13,20 +13,34 @@ def is_global(rel):
     return b in CONFIG or b in LOCKS or (b.startswith("requirements") and b.endswith((".txt", ".in")))
 
 
+META = {"version", "description", "readme", "authors", "maintainers", "keywords", "classifiers", "urls", "license", "license-files"}
+DEPS = {"dependencies", "optional-dependencies", "requires-python"}
+# sections of tools that check or publish code and take no part in a test run
+OTHER_TOOLS = {"ruff", "black", "mypy", "isort", "pylint", "flake8", "bandit", "codespell", "pyright", "basedpyright", "ty", "pyrefly", "vulture",
+               "interrogate", "docformatter", "autoflake", "pydocstyle", "towncrier", "bumpversion", "bumpver", "tbump", "commitizen",
+               "semantic_release", "check-manifest", "djlint", "typos", "deptry", "importlinter", "cibuildwheel", "git-cliff"}
+
+
 def global_sha(rel, raw):
-    """pyproject.toml counts without its [project] metadata; the dependency lists stay in."""
-    if os.path.basename(rel) == "pyproject.toml":
+    """"<configuration>:<dependencies>" of a repository-wide file. The second part is what the installed packages
+    already say when the environment asked about is the one at hand."""
+    b = os.path.basename(rel)
+    if b == "pyproject.toml":
         try:
             import json
             import tomllib
             d = tomllib.loads(raw.decode("utf-8"))
-            p = d.get("project") or {}
-            d["project"] = {k: v for k, v in p.items() if k not in (
-                "version", "description", "readme", "authors", "maintainers", "keywords", "classifiers", "urls", "license")}
-            return blob_sha(json.dumps(d, sort_keys=True, default=str).encode())
+            p = d.pop("project", None) or {}
+            tool = {k: v for k, v in (d.pop("tool", None) or {}).items() if k not in OTHER_TOOLS}
+            uv = {"uv": tool.pop("uv")} if "uv" in tool else {}
+            dep = [{k: v for k, v in p.items() if k in DEPS}, d.pop("dependency-groups", None), uv]
+            cfg = [{k: v for k, v in p.items() if k not in DEPS | META}, d, tool]
+            return ":".join(blob_sha(json.dumps(x, sort_keys=True, default=str).encode())[:20] for x in (cfg, dep))
         except Exception:  # noqa: BLE001  (no tomllib before 3.11, or not valid TOML: the whole file counts)
             pass
-    return blob_sha(raw)
+    if b in CONFIG:
+        return blob_sha(raw) + ":"
+    return ":" + blob_sha(raw)
 
 
 def git(root, *a, raw=False, data=None):

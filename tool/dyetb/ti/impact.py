@@ -112,11 +112,21 @@ class Impact:
         self._compare()
 
     def _env(self, env):
-        if env in (None, "latest"):
-            r = self.db.execute("SELECT id FROM env ORDER BY last DESC LIMIT 1").fetchone()
-        else:
-            r = self.db.execute("SELECT id FROM env WHERE eid=?", (env,)).fetchone()
-        return r[0] if r else None
+        """latest: the newest in the index. current: this interpreter's, with the options it was last recorded with; then
+        what is installed is known, and a changed dependency list alone changes nothing."""
+        self.current, self.options = env == "current", []
+        rows = [(i, e, json.loads(j)) for i, e, j in self.db.execute("SELECT id, eid, json FROM env ORDER BY last DESC")]
+        if self.current:
+            from .envid import environment
+            here = environment(self.root)
+            self.current = here["packages_known"]
+            rows = [r for r in rows if r[2].get("base") == here["base"]]
+        elif env not in (None, "latest"):
+            rows = [r for r in rows if r[1] == env]
+        if not rows:
+            return None
+        self.options = rows[0][2].get("options") or []
+        return rows[0][0]
 
     def _compare(self):
         """The units whose content here differs from what was recorded, and why."""
@@ -366,7 +376,8 @@ class Impact:
 
     def global_changes(self, recorded):
         now = self._globals()
-        return sorted(p for p in now.keys() | recorded.keys() if now.get(p) != recorded.get(p))
+        part = (lambda v: (v or ":").split(":")[0]) if self.current else (lambda v: v)
+        return sorted(p for p in now.keys() | recorded.keys() if part(now.get(p)) != part(recorded.get(p)))
 
     def _globals(self):
         if not hasattr(self, "_g"):
@@ -393,7 +404,7 @@ NOT_REUSABLE = {**UNSEEN, "network": "uses the network", "database": "opens a da
                 "random": "project code it ran uses random values", "external-file": "reads a file outside the repository",
                 "writes-repo": "writes files in the repository", "fs-probe": "asks whether files exist (existence is not recorded)"}
 BENIGN_ENV = {"PYTEST_CURRENT_TEST", "HOME", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE", "LANGUAGE", "PYTHONPATH",
-              "COLUMNS", "LINES", "TERM", "NO_COLOR", "FORCE_COLOR", "PY_COLORS", "PYTHONHASHSEED", "TZ"}
+              "PYTHONUTF8", "PYTHONOPTIMIZE", "PYTHONWARNINGS", "PYTHONDEVMODE", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER", "COLUMNS", "LINES", "TERM", "NO_COLOR", "FORCE_COLOR", "PY_COLORS", "PYTHONHASHSEED", "TZ"}
 
 
 def judge_all(imp, purpose="select"):

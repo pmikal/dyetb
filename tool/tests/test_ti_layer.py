@@ -373,3 +373,27 @@ def test_archives_and_generated_files_git_ignores(repo):
     with zipfile.ZipFile(os.path.join(r.d, "z.zip"), "w") as z:
         z.writestr("zmod.py", "def f():\n    return 2\n")
     assert r.plan() == set()
+
+
+def test_configuration_that_matters_and_that_does_not(repo):
+    r = repo({**CALC, "pyproject.toml": "[project]\nname='x'\nversion='1'\ndependencies=['a']\n[tool.ruff]\nx=1\n[tool.other]\ny=1\n"})
+    r.record()
+    r.write({"pyproject.toml": "[project]\nname='x'\nversion='2'\ndependencies=['a']\n[tool.ruff]\nx=2\n[tool.other]\ny=1\n"})
+    assert len(r.plan()) == 3
+    r.write({"pyproject.toml": "[project]\nname='x'\nversion='2'\ndependencies=['b']\n[tool.ruff]\nx=2\n[tool.other]\ny=1\n"})
+    assert r.plan() == set() and len(r.plan("select", "--env", "current")) == 3
+    r.write({"pyproject.toml": "[project]\nname='x'\nversion='2'\ndependencies=['b']\n[tool.ruff]\nx=2\n[tool.other]\ny=2\n"})
+    assert r.plan("select", "--env", "current") == set()
+
+
+def test_options_and_declared_variables_are_part_of_the_environment(repo):
+    r = repo({**CALC, "m.py": "import os\ndef mode():\n    return os.environ.get('MODE')\n", "test_e.py": "import m\ndef test_e():\n    assert m.mode() == 'a'\n"})
+    e = {"DYETB_KEY": "k", "DYETB_REUSE_ENV": "MODE", "MODE": "a"}
+    r.record(env=e)
+    assert "test_e" in r.plan("reuse", env=e)
+    assert r.plan("reuse", env={**e, "MODE": "b"}) == set()
+    assert r.plan("reuse", env={**e, "TZ": "Asia/Tokyo"}) == set()
+    r.cli("reuse", "--json", ".dyetb/p.json", env=e)
+    run = ["record", "--plan", ".dyetb/p.json", "--", sys.executable, "-m", "pytest"]
+    assert "4 deselected" in r.cli(*run, "-q", env=e, ok=(5,)).stdout
+    assert "deselected" not in r.cli(*run, "-W", "error", env=e).stdout

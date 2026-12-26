@@ -42,7 +42,8 @@ def add_parsers(sub):
         s.add_argument("--head", help="revision asked about (default: the working tree)")
         s.add_argument("--index", help="default .dyetb/index.sqlite")
         s.add_argument("--model", choices=["names", "module"], default="module" if name == "reuse" else "names")
-        s.add_argument("--env", default="latest", help="environment id (default: the newest in the index)")
+        s.add_argument("--env", default="latest" if name == "select" else "current",
+                       help="environment: latest (newest in the index), current (this interpreter and its packages) or an id")
         s.add_argument("--group", choices=["test", "file"], default="test" if name == "select" else "file",
                        help="file: a test is skipped only when every recorded test of its file is")
         if name == "reuse":
@@ -220,7 +221,7 @@ def plan(a):
         hr["tree"] = None
     saved = sum(stat[n][3] for n in skip)
     total = sum(stat[n][3] for n in got)
-    d = {"base": a.base, "head": hr, "model": a.model, "group": a.group, "fallback": None, "skip": skip,
+    d = {"base": a.base, "head": hr, "model": a.model, "group": a.group, "environment": a.env, "options": imp.options, "fallback": None, "skip": skip,
          "run": {"everything_not_in_skip": True, "tests": todo, "unrecorded_test_files": new},
          "counts": {"recorded": len(got), "skip": len(skip), "run": len(todo), "candidates": len(cand), "by_code": codes,
                     "skip_seconds": round(saved, 1), "recorded_seconds": round(total, 1), "seconds": round(time.perf_counter() - t0, 2)}}

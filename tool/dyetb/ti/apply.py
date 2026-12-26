@@ -8,7 +8,7 @@ import sys
 import pytest
 
 
-def _plan():
+def _plan(args):
     p = os.environ.get("DYETB_PLAN")
     if not p:
         return None
@@ -18,6 +18,9 @@ def _plan():
         want = os.environ.get("DYETB_PLAN_TREE")
         if want and (d.get("head") or {}).get("tree") != want:
             raise ValueError("made for tree %s, this is %s" % ((d.get("head") or {}).get("tree"), want))
+        from .envid import options
+        if d["skip"] and options(args) != d.get("options"):
+            raise ValueError("made for the pytest options %s, these are %s" % (d.get("options"), options(args)))
         return set(d["skip"]), {t["id"]: i for i, t in enumerate(d["run"]["tests"])}
     except (OSError, ValueError, KeyError, TypeError) as e:
         print("dyetb: the plan %s is not used, every test runs (%s)" % (p, e), file=sys.stderr)
@@ -26,7 +29,7 @@ def _plan():
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(session, config, items):
-    got = _plan()
+    got = _plan(config.invocation_params.args)
     if got is None:
         return
     skip, order = got
