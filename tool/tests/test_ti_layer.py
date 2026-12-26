@@ -503,3 +503,25 @@ def test_caches_filled_in_place(repo):
     assert not {"test_slow1", "test_slow2"} & r.plan()
     r.write({"m.py": src, "c.json": "6"})
     assert not {"test_conf1", "test_conf2"} & r.plan() and "test_memo1" in r.plan()
+
+
+def test_a_cache_with_a_nested_function_and_a_shard(repo):
+    r = repo({"m.py": """
+        class P:
+            memo = {}
+            def get(self, k):
+                def key(x):
+                    return x
+                if key(k) not in self.memo:
+                    self.memo[key(k)] = work(k)
+                return self.memo[key(k)]
+        def work(k):
+            return k + 1
+        """, "test_a.py": "import m\ndef test_1():\n    assert m.P().get(1) == 2\ndef test_2():\n    assert m.P().get(1) == 2\n",
+              "test_b.py": "import only_b\ndef test_b():\n    assert only_b.X\n", "only_b.py": "X = 1\n"})
+    r.record("--deselect", "test_b.py::test_b")
+    src = open(os.path.join(r.d, "m.py")).read()
+    r.write({"only_b.py": "X = 2\n"})
+    assert r.plan() == {"test_1", "test_2"}
+    r.write({"only_b.py": "X = 1\n", "m.py": src.replace("k + 1", "k + 3")})
+    assert r.plan() == set()

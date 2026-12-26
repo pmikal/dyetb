@@ -49,7 +49,7 @@ class Recorder:
         self.files, self.funits, self.unit_ids, self.sets, self.ctx = {}, {}, {}, {}, {}
         self.codes, self.memo, self.filled = {}, {}, {}
         self.fired, self.archives = [], {}
-        self.edges, self.lazy, self.by_name, self.blobs = {}, {}, {}, {}
+        self.edges, self.lazy, self.by_name, self.blobs, self.parts = {}, {}, {}, {}, {}
         self.stack = []
         self.tests, self.reports, self.items = {}, {}, {}
         self.kind = "none"
@@ -247,8 +247,13 @@ class Recorder:
     def put_fills(self):
         """For each fill-once function: all it reached in this process, code and data files. Follows the recorded calls
         and, since a call is recorded once per context, names defined in the same file."""
-        for unit, code in self.lazy.items():
-            ids, data, seen, todo = set(), {}, {code}, [code]
+        for codes in list(self.edges.values()):     # every code object known, so that a unit has all its parts
+            for c in codes:
+                if not isinstance(c, str):
+                    self.resolve(c)
+        for unit in sorted(self.lazy):
+            ids, data, seen = set(), {}, set(self.parts[unit])
+            todo = list(seen)
             while todo:
                 c = todo.pop()
                 if isinstance(c, str):
@@ -257,7 +262,8 @@ class Recorder:
                 r = self.resolve(c)
                 if r is not None:
                     ids.add(r[0])
-                    more = self.edges.get(c, set()) | {k for n in r[2] for k in self.by_name.get((r[4], n), ())}
+                    more = self.edges.get(c, set()) | {k for n in r[2] for k in self.by_name.get((r[4], n), ())} \
+                        | self.parts.get(r[0], set())       # a function and those nested in it are one unit
                     todo += more - seen
                     seen |= more
             self.put({"k": "fill", "u": unit, "s": self.set_id(ids), "d": data})
@@ -353,8 +359,9 @@ class Recorder:
                     if _memoized(fu, name):
                         got[3].add((None, name.split("#")[0].rsplit(".", 1)[-1]))
                     self.by_name.setdefault((rel, name.split("#")[0].rsplit(".", 1)[-1]), set()).add(code)
+                    self.parts.setdefault(got[0], set()).add(code)
                     if name in fu.lazy():
-                        self.lazy[got[0]] = code
+                        self.lazy[got[0]] = True
             self.codes[code] = got
         return got
 

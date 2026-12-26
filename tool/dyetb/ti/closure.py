@@ -21,6 +21,8 @@ def module_deps(r):
         if rel:
             loaded.add(rel)
     tests = sorted({n.split("::", 1)[0] for n in r.tests})
+    # collected files whose tests all run elsewhere (another shard) explain what they import too
+    others = {c.split(":", 1)[1].split("::", 1)[0] for c in r.ctx if c.startswith("collect:")} - set(tests)
     memo = {}
 
     def forward(rel):
@@ -46,6 +48,8 @@ def module_deps(r):
             d = os.path.dirname(d)
         own[t] = deps & loaded      # a module not loaded in this process had no effect on it
         explained |= deps
+    for t in others:
+        explained |= forward(t)
     orphan = loaded - explained
     for t, deps in own.items():
         r.put({"k": "mods", "f": t, "s": r.set_id({r.unit(x, MODULE) for x in deps | orphan}), "orphans": len(orphan)})
