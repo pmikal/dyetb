@@ -45,9 +45,16 @@ PURE_MODULES = {"ipaddress", "re", "math", "cmath", "decimal", "fractions", "dat
                 "html", "colorsys", "unicodedata", "fnmatch", "keyword", "heapq", "bisect", "graphlib", "zoneinfo", "urllib.parse", "contextvars", "time"}
 
 
+def _plain_data(c):
+    """A dataclass that does nothing but hold its fields: making one has no other effect."""
+    return not c.bases and not c.keywords and len(c.decorator_list) == 1 and _last(c.decorator_list[0]) == "dataclass" and not any(
+        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("__") for n in c.body) and all(
+        _last(x) in PURE for n in c.body if isinstance(n, (ast.Assign, ast.AnnAssign)) for x in ast.walk(n) if isinstance(x, ast.Call))
+
+
 def _pure_names(tree):
     """(module names, function names) by which a file knows PURE_MODULES. A name it also binds otherwise is left out."""
-    mods, funcs, bound = {}, set(), set()
+    mods, funcs, bound, plain = {}, set(), set(), set()
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
             for a in n.names:
@@ -65,12 +72,12 @@ def _pure_names(tree):
                 else:
                     bound.add(k)
         elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bound.add(n.name)
+            (plain if isinstance(n, ast.ClassDef) and _plain_data(n) and n.name not in plain else bound).add(n.name)
         elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
             bound.add(n.id)
         elif isinstance(n, ast.arg):
             bound.add(n.arg)
-    return {m for m in mods if m.split(".")[0] not in bound}, funcs - bound
+    return {m for m in mods if m.split(".")[0] not in bound}, (funcs | plain) - bound
 
 
 def _pure_call(x, known):

@@ -319,8 +319,12 @@
      "const": "imp"
     },
     "u": {
-     "type": "integer",
-     "description": "a function with import statements in its body"
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "description": "functions with import statements in their body"
     },
     "s": {
      "type": "integer",

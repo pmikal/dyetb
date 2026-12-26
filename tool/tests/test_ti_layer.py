@@ -771,3 +771,16 @@ def test_imports_inside_functions_count_for_the_tests_that_run_them(repo):
             r.write({f: new})
             assert r.plan("select", "--model", model) == skip, (model, f)
             r.git("checkout", "-q", ".")
+
+
+def test_calls_that_only_make_a_value(repo):
+    """A changed table built by the standard library or from the file's own plain dataclass counts for its users alone."""
+    a = "import ipaddress\nfrom dataclasses import dataclass\n@dataclass(frozen=True)\nclass Row:\n    n: int\nNETS = [ipaddress.ip_network('10.0.0.0/8')]\nROWS = (Row(1),)\ndef nets():\n    return len(NETS)\ndef rows():\n    return ROWS[0].n\n"
+    r = repo({"t.py": a, "test_t.py": "import t\ndef test_nets():\n    assert t.nets() == 1\ndef test_rows():\n    assert t.rows() == 1\ndef test_none():\n    pass\n"})
+    r.record()
+    for old, new, skip in (("10.0.0.0/8')", "10.0.0.0/8'), ipaddress.ip_network('::1/128')", {"test_rows", "test_none"}), ("Row(1)", "Row(2)", {"test_nets", "test_none"}),
+                           ("    n: int\n", "    n: int\n    def __post_init__(self):\n        print()\n", set())):
+        assert old in a
+        r.write({"t.py": a.replace(old, new)})
+        got = r.plan()
+        assert got == skip or (not skip and "test_rows" not in got), (new, got)

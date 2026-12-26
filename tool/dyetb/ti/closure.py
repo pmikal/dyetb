@@ -49,27 +49,21 @@ def module_deps(r):
             inner[(rel, u)] = g._imports_of(rel, specs=specs)
     memo = {}
 
-    def forward(rel, edges=top):
-        if (rel, edges is top) not in memo:
-            seen, todo = {rel}, [rel]
-            while todo:
-                for b in edges.get(todo.pop(), ()):
-                    if b not in seen:
-                        seen.add(b)
-                        todo.append(b)
-            memo[(rel, edges is top)] = seen
-        return memo[(rel, edges is top)]
-    explained, own = set(), {}
-    for t in tests:
-        deps = set(forward(t))
-        explained |= forward(t, g.edges)
-        for p in over(t):
-            if p in g.edges:
-                deps |= forward(p)
-                explained |= forward(p, g.edges)
-        own[t] = deps & loaded      # a module not loaded in this process had no effect on it
-    for t in others:
-        explained |= forward(t, g.edges)
+    def spread(start, edges):
+        seen, todo = set(start), list(start)
+        while todo:
+            for b in edges.get(todo.pop(), ()):
+                if b not in seen:
+                    seen.add(b)
+                    todo.append(b)
+        return seen
+
+    def forward(rel):
+        if rel not in memo:
+            memo[rel] = spread([rel], top) & loaded     # a module not loaded in this process had no effect on it
+        return memo[rel]
+    own = {t: set().union(*(forward(p) for p in [t, *(p for p in over(t) if p in g.edges)])) for t in tests}
+    explained = spread({p for t in [*tests, *others] for p in [t, *(p for p in over(t) if p in g.edges)]}, g.edges)
     orphan = loaded - explained
     # what importing a module ran beyond its own statements (`X = load()`): whichever test file imported it first, every
     # test that has the module depends on that
@@ -96,7 +90,11 @@ def module_deps(r):
         r.put({**line, "s": r.set_id(ids), "d": d, "e": sorted(e), "x": sorted(x)})
     for t, deps in own.items():
         put({"k": "mods", "f": t, "orphans": len(orphan)}, deps | orphan)
+    same = {}
     for (rel, u), to in inner.items():
-        deps = set().union(*(forward(p) for p in to)) & loaded
-        if deps and (rel, u) in r.unit_ids:     # else no test ran it
-            put({"k": "imp", "u": r.unit_ids[(rel, u)]}, deps)
+        if (rel, u) in r.unit_ids:      # else nothing ran it
+            deps = frozenset().union(*(forward(p) for p in to))
+            if deps:
+                same.setdefault(deps, []).append((rel, u))
+    for deps, us in same.items():
+        put({"k": "imp", "u": sorted(r.unit_ids[u] for u in us)}, deps)

@@ -158,7 +158,8 @@ class Index:
             elif k == "fill":
                 fills[d["u"]] = (set(sets[d["s"]]), d["d"], set(d["e"]), set(d["x"]))
             elif k == "imp":
-                imps[d["u"]] = (set(sets[d["s"]]), d["d"], set(d["e"]), set(d["x"]))
+                got = (set(sets[d["s"]]), d["d"], set(d["e"]), set(d["x"]))
+                imps.update((u, got) for u in d["u"])
             elif k == "mods":
                 mods[d["f"]] = d
             elif k == "end":
@@ -196,21 +197,34 @@ class Index:
             out = {x for n, c in ctxs.items() if isinstance(n, str) and (n == "process" or n.startswith("collect:")) for x in sets[c["s"]]}
             if "process" in ctxs:       # written last: without it, what ran outside the tests is not known
                 self.db.execute("INSERT OR REPLACE INTO outside VALUES(?,?)", (run, pack({uid[x] for x in out if units[x][1] != MODULE})))
-            closed = {}
+            step = {id(v): v[0] & imps.keys() for v in imps.values()}
+            step = {u: step[id(v)] for u, v in imps.items()}
+            reach, widened = {}, {}
 
-            def imported(ids):
-                """What the functions among `ids` import when they run, and the functions that ran in those imports, and so on."""
-                got, todo = set(), list(ids & imps.keys())
-                while todo:
-                    u = todo.pop()
-                    if u not in got:
-                        got.add(u)
-                        todo += (imps[u][0] & imps.keys()) - got
-                k_ = frozenset(got)
-                if k_ not in closed:
-                    closed[k_] = (set().union(*(imps[u][0] for u in got)), {p: b for u in got for p, b in imps[u][1].items()},
-                                  set().union(*(imps[u][2] for u in got)), set().union(*(imps[u][3] for u in got)))
-                return closed[k_]
+            def importers(u):
+                """The functions with imports of their own that a call of `u` can lead to by importing, `u` included."""
+                if u not in reach:
+                    got, todo = {u}, [u]
+                    while todo:
+                        for v in step[todo.pop()] - got:
+                            got.add(v)
+                            todo.append(v)
+                    reach[u] = frozenset(got)
+                return reach[u]
+
+            def widen(ck, base, got):
+                """The shared part of a test's dependencies with what these functions import. Kept in the shared set: many
+                tests have the same one."""
+                k_ = (ck, got)
+                if k_ not in widened:
+                    ids, data, ev, fl = set(base[0]), dict(base[1]), set(base[2]), set(base[3])
+                    for u in got:
+                        ids |= imps[u][0]
+                        data = {**imps[u][1], **data}
+                        ev |= imps[u][2]
+                        fl |= imps[u][3]
+                    widened[k_] = (real(ids), data, ev, fl)
+                return widened[k_]
             for t in tests:
                 own = ctxs.get(t["c"])
                 f = t["n"].split("::", 1)[0]
@@ -241,17 +255,14 @@ class Index:
                         fl.update(mods[f]["x"])
                     else:
                         miss = True
-                    more = imported(ids)
-                    ids |= more[0]
-                    cache[ck] = (real(ids), {**more[1], **data}, ev | more[2], fl | more[3], dirs, miss)
-                sh, data, ev, fl, dirs, miss = cache[ck]
+                    cache[ck] = (frozenset(ids), data, ev, fl, dirs, miss, frozenset(ids & imps.keys()))
+                base, dirs, miss = cache[ck][:4], cache[ck][4], cache[ck][5]
                 mine, z = set(sets[own["s"]]), tuple(x for x in own.get("z", ()) if x in fills)
                 for x in z:     # a cache found full: what filled it ran in another test
                     mine |= fills[x][0]
+                sh, data, ev, fl = widen(ck, base, frozenset().union(*(importers(u) for u in cache[ck][6] | (mine & imps.keys()))))
+                for x in z:
                     data, ev, fl = {**fills[x][1], **data}, ev | fills[x][2], fl | fills[x][3]
-                more = imported(mine)
-                mine |= more[0]
-                data, ev, fl = {**more[1], **data}, ev | more[2], fl | more[3]
                 aux = json.dumps({"d": {**data, **own["d"]}, "e": sorted(ev | set(own["e"])), "x": sorted(fl | set(own["x"])),
                                   "l": sorted(dirs | set(own["l"]))}, sort_keys=True, separators=(",", ":"))
                 aid = self.one("aux", "sha", hashlib.sha256(aux.encode()).digest()[:16], json=aux)
