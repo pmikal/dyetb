@@ -1,0 +1,488 @@
+"""Which tests a tree can affect: recorded dependencies compared with the tree itself.
+
+An observation holds for a tree when every source unit, data file and directory it depends on has the same
+content there. If the execution of a test is a function of those (the dependency model), it then takes the same
+path to the same outcome. `base` is not needed for that: a stale observation just matches less often.
+
+Models for code that runs at import ("<module>" units):
+  module  any change to a module's import-time code affects every test whose process imported it through the
+          test's own import closure
+  names   the changed module-level bindings are worked out; a test is affected when code it ran (or import-time
+          code in its closure) names one of them. Statements that bind nothing, and anything not
+          understood, count as in `module`. Assumes modules are not enumerated (dir, vars, __dict__) to
+          find the new names; units that do so are treated as naming everything."""
+import ast
+import json
+import os
+
+from .inputs import Tree, git, is_global, old_units
+from .units import MODULE
+
+ENUM = {"__dict__", "vars", "dir", "globals", "locals", "getmembers", "__subclasses__", "iter_modules", "walk_packages"}
+
+
+# import-time calls, decorators and bases known to do nothing but build the value they return
+PURE = {"property", "staticmethod", "classmethod", "abstractmethod", "cached_property", "lru_cache", "cache", "wraps", "dataclass",
+        "contextmanager", "asynccontextmanager", "overload", "final", "override", "total_ordering", "setter", "getter", "deleter",
+        "fixture", "parametrize", "skipif", "skip", "xfail", "usefixtures", "getLogger", "compile", "TypeVar", "ParamSpec", "NewType",
+        "namedtuple", "field", "frozenset", "set", "dict", "list", "tuple", "int", "float", "str", "bytes", "bool", "len", "range", "object",
+        "Path", "PurePath", "join", "dirname", "abspath", "resolve", "timedelta", "Decimal", "partial", "itemgetter", "attrgetter",
+        "MappingProxyType", "OrderedDict", "defaultdict", "deque", "Counter", "count", "Lock", "RLock", "sentinel", "format", "split",
+        "strip", "lower", "upper", "encode", "sorted", "min", "max", "sum", "zip", "map", "filter", "cast", "keys", "values", "items"}
+PURE_BASES = {"object", "ABC", "Protocol", "Generic", "NamedTuple", "TypedDict", "Enum", "IntEnum", "StrEnum", "Flag", "IntFlag",
+              "BaseException", "Warning", "dict", "list", "tuple", "str", "int", "float", "set", "type"}
+
+
+def _last(n):
+    while isinstance(n, (ast.Call, ast.Subscript)):
+        n = n.func if isinstance(n, ast.Call) else n.value
+    return n.attr if isinstance(n, ast.Attribute) else n.id if isinstance(n, ast.Name) else "?"
+
+
+def _acts(n, registering):
+    """An import-time definition that can do more than bind its name: an unknown decorator, a call, a base
+    class that may register its subclasses."""
+    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return any(_last(d) not in PURE for d in n.decorator_list) or any(
+            isinstance(x, ast.Call) and _last(x) not in PURE for x in ast.walk(n.args))
+    if isinstance(n, ast.ClassDef):
+        return bool(n.keywords) or any(_last(d) not in PURE for d in n.decorator_list) or any(
+            not (_last(b) in PURE_BASES or _last(b).endswith(("Error", "Exception"))) and (registering or isinstance(b, ast.Call)) for b in n.bases)
+    return any(isinstance(x, (ast.Call, ast.NamedExpr, ast.Await)) and (not isinstance(x, ast.Call) or _last(x) not in PURE) for x in ast.walk(n))
+
+
+def bindings(fu, registering=True):
+    """{name: hash} of a module's import-time statements, and the hashes of those that bind no simple name."""
+    from .units import _h
+    out, opaque = {}, []
+
+    def sig(n):
+        return ast.dump(n)
+
+    def func(n):
+        c = [ast.dump(n.args), [ast.dump(d) for d in n.decorator_list], type(n).__name__, ast.dump(n.returns) if n.returns else ""]
+        return _h([str(c)])
+
+    def add(name, h, n=None):
+        if n is not None and _acts(n, registering):     # its effect may reach beyond its name
+            opaque.append(_h([name, h]))
+        out[name] = _h([out.get(name, ""), h])
+
+    def visit(body, prefix):
+        for n in body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                add(prefix + n.name, func(n), n)
+            elif isinstance(n, ast.ClassDef):
+                head = [ast.dump(x) for x in n.bases + n.keywords + n.decorator_list]
+                add(prefix + n.name, _h(head), n)
+                visit(n.body, prefix + n.name + ".")
+            elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+                ts = n.targets if isinstance(n, ast.Assign) else [n.target]
+                flat = [x for t in ts for x in (t.elts if isinstance(t, (ast.Tuple, ast.List)) else [t])]
+                if all(isinstance(x, ast.Name) for x in flat):
+                    for x in flat:
+                        add(prefix + x.id, _h([sig(n)]), n)
+                else:
+                    opaque.append(_h([prefix, sig(n)]))
+            elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                for a in n.names:
+                    if a.name == "*":
+                        opaque.append(_h([prefix, sig(n)]))
+                    else:
+                        add(prefix + (a.asname or a.name.split(".")[0]),
+                            _h(["import", str(getattr(n, "module", None)), str(getattr(n, "level", 0)), a.name]))
+            elif isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) or isinstance(n, ast.Pass):
+                if prefix == "" and n is body[0]:
+                    add("__doc__", _h([sig(n)]))
+            else:
+                opaque.append(_h([prefix, sig(n)]))
+    visit(fu.tree.body, "")
+    return out, opaque
+
+
+class Impact:
+    def __init__(self, index, root, head=None, model="names", env=None):
+        self.ix, self.root, self.model = index, os.path.abspath(root), model
+        self.tree = Tree(self.root, head)
+        self.db = index.db
+        self.env = self._env(env)
+        self.why, self.dirty, self._sets, self._revs, self.names = {}, set(), {}, {}, {}
+        self.paths = dict(self.db.execute("SELECT id, p FROM path"))
+        self.unit = {i: (self.paths[p], n, h, b) for i, p, n, h, b in self.db.execute("SELECT id, path, name, h, blob FROM unit")}
+        self._compare()
+
+    def _env(self, env):
+        if env in (None, "latest"):
+            r = self.db.execute("SELECT id FROM env ORDER BY last DESC LIMIT 1").fetchone()
+        else:
+            r = self.db.execute("SELECT id FROM env WHERE eid=?", (env,)).fetchone()
+        return r[0] if r else None
+
+    def _compare(self):
+        """The units whose content here differs from what was recorded, and why."""
+        by = {}
+        for i, (p, n, h, b) in self.unit.items():
+            by.setdefault(p, []).append((i, n, h, b))
+        self.refine = {}         # dirty "<module>" unit id -> the unit ids that name a changed binding
+        diffs = {}
+        for p, us in by.items():
+            hb = self.tree.blob(p)
+            for i, n, h, b in us:
+                if hb is not None and hb == b:
+                    continue
+                fu = self.tree.units(p) if hb is not None else None
+                if fu is not None and fu.units.get(n) == h:
+                    continue
+                self.dirty.add(i)
+                self.why[i] = {"file": p, "unit": n, "change": "changed" if fu is not None and n in fu.units else "removed"}
+                if n == MODULE and self.model == "names" and fu is not None and fu.ok:
+                    if (p, b) not in diffs:
+                        diffs[(p, b)] = self._names_changed(p, b, fu)
+                    if diffs[(p, b)] is not None:
+                        self.refine[i] = diffs[(p, b)]
+        if self.refine:
+            self._naming()
+
+    def _names_changed(self, p, blob, new):
+        old = old_units(self.root, blob)
+        if old is None or not old.ok:
+            return None
+        if not hasattr(self, "_reg"):       # can a class of this project act when it is subclassed?
+            marks = (b"__init_subclass__", b"__subclasses__", b"metaclass=", b"type)")
+            self._reg = any(m in (self.tree.raw(q) or b"") for q in self.tree.blobs if q.endswith(".py") for m in marks)
+        (a, ao), (b, bo) = bindings(old, True), bindings(new, True)
+        if ao != bo and not self._reg and self._project_bases(old) and self._project_bases(new):
+            (a, ao), (b, bo) = bindings(old, False), bindings(new, False)
+        if ao != bo:
+            return None         # a statement that is not a simple binding changed
+        ch = {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
+        for k in ch:            # an added import of a project module runs it
+            if self._imports_project(new, k) and k not in a:
+                return None
+        out = set()
+        for k in ch:
+            parts = k.split(".")
+            out.add(parts[-1])
+            if len(parts) > 1:      # a class body's names are also read without being written: operators,
+                out.add(parts[-2])  # getattr with a computed name, base classes, metaclasses
+        return frozenset(out)
+
+    def _project_bases(self, fu):
+        """Every base class named in the file is defined somewhere in the project (a library's may register)."""
+        if not hasattr(self, "_classes"):
+            import re
+            rx = re.compile(rb"^\s*class\s+(\w+)", re.M)
+            self._classes = {c.decode() for q in self.tree.blobs if q.endswith(".py") for c in rx.findall(self.tree.raw(q) or b"")}
+        return all(_last(b) in self._classes or _last(b) in PURE_BASES or _last(b).endswith(("Error", "Exception"))
+                   for n in ast.walk(fu.tree) if isinstance(n, ast.ClassDef) for b in n.bases)
+
+    def _imports_project(self, fu, name):
+        for n in ast.walk(fu.tree):
+            if isinstance(n, (ast.Import, ast.ImportFrom)):
+                for a in n.names:
+                    if (a.asname or a.name.split(".")[0]) == name:
+                        if getattr(n, "level", 0):
+                            return True
+                        top = (getattr(n, "module", None) or a.name).split(".")[0]
+                        if any(q == top + ".py" or q.startswith(top + "/") or ("/" + top + "/") in q or q.endswith("/" + top + ".py")
+                               for q in self.tree.blobs):
+                            return True
+        return False
+
+    def _naming(self):
+        """Grow each changed-name set through import-time code that uses it, then find the units naming it."""
+        allnames = set().union(*self.refine.values())
+        files = [p for p in self.tree.blobs if p.endswith(".py")]
+        texts = {p: self.tree.raw(p) or b"" for p in files}
+        uid = {}
+        for i, (p, n, h, b) in self.unit.items():
+            uid.setdefault((p, n), []).append(i)
+        grown = {}
+        for names in set(self.refine.values()):
+            cur, frontier, units, opaque = set(names), set(names), set(), set()
+            while frontier:
+                raw = [n.encode() for n in frontier]
+                nxt = set()
+                for p in files:
+                    if not any(n in texts[p] for n in raw):
+                        continue
+                    fu = self.tree.units(p)
+                    for u in fu.referring(frontier):
+                        units.update(uid.get((p, u), ()))
+                        if u == MODULE:
+                            more = self._module_uses(fu, frontier)
+                            if more is None:
+                                opaque.update(uid.get((p, MODULE), ()))
+                            else:
+                                nxt |= more
+                frontier = nxt - cur
+                cur |= frontier
+                if len(cur) > 400:      # everything is connected: no gain from names
+                    units = None
+                    break
+            grown[names] = None if units is None else (frozenset(units), frozenset(opaque))
+        enum = set()
+        for p in files:
+            if any(e.encode() in texts[p] for e in ENUM):
+                for u in self.tree.units(p).referring(ENUM):
+                    if u != MODULE:
+                        enum.update(uid.get((p, u), ()))
+        self.names = {i: None if grown[n] is None else (grown[n][0] | enum, grown[n][1]) for i, n in self.refine.items()}
+        self.changed_names = sorted(allnames)
+
+    def _module_uses(self, fu, names):
+        """Names bound by import-time statements that mention `names`; None when such a statement binds nothing."""
+        if fu.tree is None:
+            return None
+        out = set()
+
+        def hit(n):
+            return any((isinstance(x, ast.Name) and x.id in names) or (isinstance(x, ast.Attribute) and x.attr in names)
+                       or (isinstance(x, ast.alias) and (x.name.split(".")[-1] in names))
+                       or (isinstance(x, ast.Constant) and isinstance(x.value, str) and x.value in names) for x in ast.walk(n))
+
+        def visit(body):
+            for n in body:
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if any(hit(x) for x in n.decorator_list + [n.args]):
+                        out.add(n.name)
+                elif isinstance(n, ast.ClassDef):
+                    if any(hit(x) for x in n.bases + n.keywords + n.decorator_list):
+                        out.add(n.name)
+                    visit(n.body)
+                elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                    for a in n.names:
+                        if a.name.split(".")[-1] in names and a.asname:
+                            out.add(a.asname)
+                elif hit(n):
+                    ts = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AnnAssign) else []
+                    if not ts or not all(isinstance(t, ast.Name) for t in ts):
+                        return False
+                    if all(t.id == "__all__" for t in ts):
+                        continue
+                    out.update(t.id for t in ts)
+            return True
+        ok = [visit(fu.tree.body)]
+        return out if all(x is not False for x in ok) else None
+
+    # ---- one observation ------------------------------------------------------------------------
+    def set(self, i):
+        if i not in self._sets:
+            ids = frozenset(self.ix.set(i))
+            self._sets[i] = (ids, ids & self.dirty)
+        return self._sets[i]
+
+    def deps(self, own, shared):
+        """[reason] why the code this observation ran is not the code here; [] when it is."""
+        (a, ad), (b, bd) = self.set(own), self.set(shared)
+        out = []
+        for i in ad | bd:
+            nm = self.names.get(i) if i in self.names else None
+            if i in self.refine and nm is not None:
+                units, opaque = nm
+                hit = (a & units) or (b & opaque) or (b & units and self._shared_runs(b & units))
+                if not hit:
+                    continue
+                w = dict(self.why[i], names=sorted(self.refine[i])[:5], change="names used by code the test ran")
+                out.append(w)
+            else:
+                out.append(self.why[i])
+        return out
+
+    def _shared_runs(self, ids):
+        """Functions run by a shared context (a fixture, collection) that name a changed binding."""
+        return any(self.unit[i][1] != MODULE for i in ids)
+
+    def tree_delta(self, run):
+        """Files added and removed since the revision an observation was recorded on; None if not known."""
+        rev, dirty = run
+        if not rev or dirty:
+            return None
+        if rev not in self._revs:
+            out = git(self.root, "ls-tree", "-r", "-z", "--name-only", rev)
+            if out is None:
+                self._revs[rev] = None
+            else:
+                old = {p for p in out.split("\0") if p}
+                now = set(self.tree.blobs) - self.tree.ignored
+                self._revs[rev] = (now - old, old - now)
+        return self._revs[rev]
+
+    def files(self, aux, run, deps_ids):
+        """[reason] from data files, directory listings, probes and new modules."""
+        out = []
+        for p, b in aux["d"].items():
+            if b == "written":
+                continue
+            if self.tree.blob(p) != b and not (b == "absent" and self.tree.blob(p) is None):
+                out.append({"file": p, "change": "data file changed"})
+        delta = self.tree_delta(run)
+        if delta is None:
+            if aux["l"] or "fs-probe" in aux["x"]:
+                out.append({"change": "looks at the file system, and the recorded tree is not known"})
+            return out
+        added, removed = delta
+        for d in aux["l"]:
+            hit = next((p for p in added | removed if os.path.dirname(p) == ("" if d == "." else d)), None)
+            if hit:
+                out.append({"file": hit, "change": "added or removed in a folder the test lists"})
+        if "fs-probe" in aux["x"]:
+            hit = next((p for p in sorted(added | removed) if not p.endswith(".py")), None)
+            if hit:
+                out.append({"file": hit, "change": "added or removed, and the test asks whether files exist"})
+        return out
+
+    def new_modules(self, run):
+        """Added Python files that unchanged code could now import: {unit ids that name them}, and conftest folders."""
+        delta = self.tree_delta(run)
+        if delta is None:
+            return None
+        key = ("new", run[0])
+        if key not in self._revs:
+            names, dirs = set(), set()
+            for p in delta[0]:
+                if p.endswith(".py"):
+                    b = os.path.basename(p)
+                    if b in ("conftest.py", "__init__.py"):
+                        dirs.add(os.path.dirname(p))
+                    elif not b.startswith("test_"):
+                        names.add(b[:-3])
+            units = set()
+            if names:
+                uid = {}
+                for i, (p, n, h, _) in self.unit.items():
+                    uid.setdefault((p, n), []).append(i)
+                old = delta[0]
+                for p in self.tree.blobs:
+                    if p.endswith(".py") and p not in old:
+                        raw = self.tree.raw(p) or b""
+                        if any(n.encode() in raw for n in names):
+                            fu = self.tree.units(p)
+                            if _imports_any(fu, names):
+                                for u in fu.referring(names):
+                                    units.update(uid.get((p, u), ()))
+            self._revs[key] = (units, dirs)
+        return self._revs[key]
+
+    def global_changes(self, recorded):
+        now = self._globals()
+        return sorted(p for p in now.keys() | recorded.keys() if now.get(p) != recorded.get(p))
+
+    def _globals(self):
+        if not hasattr(self, "_g"):
+            self._g = self.tree.globals()
+        return self._g
+
+
+def _imports_any(fu, names):
+    if fu.tree is None:
+        return True
+    for n in ast.walk(fu.tree):
+        if isinstance(n, ast.Import) and any(set(a.name.split(".")) & names for a in n.names):
+            return True
+        if isinstance(n, ast.ImportFrom) and (set((n.module or "").split(".")) & names or any(a.name in names for a in n.names)):
+            return True
+        if isinstance(n, ast.Attribute) and n.attr == "import_module" or isinstance(n, ast.Name) and n.id in ("import_module", "__import__"):
+            return True
+    return False
+
+
+UNSEEN = {"subprocess": "starts another process, whose code is not recorded", "reads-git": "reads the repository's git data",
+          "capture-error": "the recorder could not read an event of this test"}
+NOT_REUSABLE = {**UNSEEN, "network": "uses the network", "database": "opens a database file", "clock": "project code it ran reads the clock",
+                "random": "project code it ran uses random values", "external-file": "reads a file outside the repository",
+                "writes-repo": "writes files in the repository", "fs-probe": "asks whether files exist (existence is not recorded)"}
+BENIGN_ENV = {"PYTEST_CURRENT_TEST", "HOME", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE", "LANGUAGE", "PYTHONPATH",
+              "COLUMNS", "LINES", "TERM", "NO_COLOR", "FORCE_COLOR", "PY_COLORS", "PYTHONHASHSEED", "TZ"}
+
+
+def judge_all(imp, purpose="select"):
+    """{test: verdict} for every recorded test. verdict: {"verdict": "unaffected" | "affected" | "unknown", "code", "reasons"}.
+    purpose "reuse" asks for more: a pass, the same environment, a trusted record, no input the model leaves out."""
+    db, out = imp.db, {}
+    runs = {i: r for i, *r in db.execute("SELECT id, rev, dirty, globals, trust, run_id FROM run")}
+    aux = {i: json.loads(j) for i, j in db.execute("SELECT id, json FROM aux")}
+    envs = {i: json.loads(j) for i, j in db.execute("SELECT id, json FROM env")}
+    gl = {}
+    rows = {}
+    for r in db.execute("SELECT t.n, t.flips, o.env, o.own, o.shared, o.aux, o.outcome, o.run, o.complete, o.passes, o.started "
+                        "FROM obs o JOIN test t ON t.id=o.test ORDER BY o.started DESC"):
+        rows.setdefault(r[0], []).append(r[1:])
+    memo = {}
+    for n, obs in rows.items():
+        best = None
+        for flips, env, own, shared, ax, outcome, run, complete, passes, started in obs:
+            v = None
+            rev, dirty, globs, trust, run_id = runs[run]
+            a = aux[ax]
+            if env != imp.env:
+                v = ("unknown", "other-environment", [{"change": "recorded in another environment"}])
+            elif not complete:
+                v = ("unknown", "incomplete-record", [{"change": "the recording run was interrupted or could not see all code"}])
+            else:
+                if globs not in gl:
+                    gl[globs] = imp.global_changes(json.loads(globs))
+                if gl[globs]:
+                    v = ("unknown", "configuration-changed", [{"file": p, "change": "configuration or dependency file"} for p in gl[globs][:5]])
+            if v is None:
+                bad = sorted(set(a["x"]) & UNSEEN.keys())
+                if bad:
+                    v = ("unknown", "unseen-input", [{"flag": b, "change": UNSEEN[b]} for b in bad])
+            if v is None:
+                k = (own, shared, ax, rev, dirty)
+                if k not in memo:
+                    why = imp.deps(own, shared) + imp.files(a, (rev, dirty), None)
+                    nm = imp.new_modules((rev, dirty))
+                    if nm is not None and nm[0] and (imp.set(own)[0] | imp.set(shared)[0]) & nm[0]:
+                        why.append({"change": "a new module has a name that code of this test imports"})
+                    memo[k] = why
+                why = list(memo[k])
+                nm = imp.new_modules((rev, dirty))
+                if nm is None and dirty and not why:
+                    pass        # recorded on a working tree with changes: contents compared above, new files not
+                elif nm is not None:
+                    f = n.split("::", 1)[0]
+                    d = next((d for d in nm[1] if not d or f.startswith(d + "/")), None)
+                    if d is not None:
+                        why.append({"file": (d + "/" if d else "") + "conftest.py or __init__.py", "change": "added over this test"})
+                if n.split("::", 1)[0] not in imp.tree.blobs:
+                    v = ("removed", "removed", [])
+                elif why:
+                    v = ("affected", "dependency-changed", why[:5])
+                elif outcome not in ("passed", "xfailed", "skipped"):
+                    v = ("unknown", "last-outcome-" + outcome.replace(" ", "-"), [{"change": "its last run on this code did not pass"}])
+                elif flips:
+                    v = ("unknown", "unreliable", [{"change": "it has given different outcomes on the same code"}])
+                else:
+                    v = ("unaffected", "dependencies-unchanged", [])
+                    if purpose == "reuse":
+                        v = _reusable(a, outcome, trust, dirty, envs[env]) or v
+            rank = {"unaffected": 0, "affected": 2, "unknown": 1, "removed": 1}[v[0]]
+            if best is None or rank < best[0]:
+                best = (rank, v, run_id, rev)
+            if rank == 0:
+                break
+        out[n] = {"verdict": best[1][0], "code": best[1][1], "reasons": best[1][2], "recorded": {"run": best[2], "rev": best[3]}}
+    return out
+
+
+def _reusable(a, outcome, trust, dirty, env):
+    bad = sorted(set(a["x"]) & NOT_REUSABLE.keys())
+    if bad:
+        return ("unknown", "input-outside-model", [{"flag": b, "change": NOT_REUSABLE[b]} for b in bad])
+    if outcome != "passed":
+        return ("unknown", "not-a-pass", [{"change": "recorded as %s" % outcome}])
+    names = [e for e in a["e"] if e not in BENIGN_ENV and e not in env.get("vars", {})]
+    if names:
+        return ("unknown", "undeclared-environment", [{"env": e, "change": "reads this variable"} for e in names[:5]])
+    if trust != "signed" and not ALLOW_UNSIGNED[0]:
+        return ("unknown", "unsigned-record", [{"change": "the record has no valid signature"}])
+    if dirty:
+        return ("unknown", "dirty-tree", [{"change": "recorded on a tree with uncommitted changes"}])
+    if not env.get("packages_known", True):
+        return ("unknown", "packages-unknown", [{"change": "the installed packages could not be listed"}])
+    return None
+
+
+ALLOW_UNSIGNED = [False]
+__all__ = ["Impact", "judge_all", "is_global"]

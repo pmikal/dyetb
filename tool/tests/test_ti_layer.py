@@ -1,0 +1,375 @@
+"""The test intelligence layer end to end, on small repos made to break it. In each: record a full run, merge,
+change one thing, select. A test whose outcome the change can alter must never be in `skip`."""
+import json
+import os
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+TOOL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+pytestmark = pytest.mark.skipif(sys.version_info < (3, 12), reason="records through sys.monitoring")
+
+
+class Repo:
+    def __init__(self, d, files):
+        self.d = str(d)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("DYETB", "PYTEST", "GITHUB", "COV"))}
+        self.env.update(PYTHONPATH=TOOL, PYTHONDONTWRITEBYTECODE="1", GIT_CONFIG_GLOBAL="/dev/null")
+        self.write({"pytest.ini": "[pytest]\npythonpath = .\n", ".gitignore": ".dyetb/\n__pycache__/\n.pytest_cache/\n", **files})
+        self.git("init", "-q")
+        self.commit()
+
+    def write(self, files):
+        for p, t in files.items():
+            f = os.path.join(self.d, p)
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            with open(f, "w") as fh:
+                fh.write(textwrap.dedent(t))
+
+    def git(self, *a):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=self.d, check=True, capture_output=True)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x", "--allow-empty")
+
+    def cli(self, *a, env=None, ok=(0,)):
+        p = subprocess.run([sys.executable, "-m", "dyetb", *a], cwd=self.d, env={**self.env, **(env or {})}, capture_output=True, text=True)
+        assert p.returncode in ok, p.stdout + p.stderr
+        return p
+
+    def record(self, *args, env=None, ok=(0, 1), merge=True):
+        self.cli("record", "--", sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", *args, env=env, ok=ok)
+        return json.loads(self.cli("merge", ".dyetb/records", "--json", env=env).stdout) if merge else None
+
+    def plan(self, cmd="select", *a, env=None, ok=(0,)):
+        d = json.loads(self.cli(cmd, "--json", "-", *a, env=env, ok=ok).stdout)
+        self.last = {t["id"].split("::", 1)[-1]: t for t in d["run"]["tests"]}
+        self.full = d
+        return {s.split("::", 1)[-1] for s in d["skip"]}
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return lambda files: Repo(tmp_path, files)
+
+
+CALC = {"app/__init__.py": "", "app/calc.py": """
+    LIMIT = 10
+    def add(a, b):
+        return a + b
+    def lim(x):
+        return min(x, LIMIT)
+    def unused():
+        return 3
+    """, "tests/test_calc.py": """
+    from app import calc
+    def test_add():
+        assert calc.add(1, 2) == 3
+    def test_add_again():
+        assert calc.add(2, 2) == 4
+    def test_lim():
+        assert calc.lim(50) == 10
+    """}
+
+
+def test_a_function_used_by_two_tests_is_recorded_for_both(repo):
+    r = repo(CALC)
+    r.record()
+    assert r.plan() == {"test_add", "test_add_again", "test_lim"}
+    r.write({"app/calc.py": CALC["app/calc.py"].replace("a + b", "a - b")})
+    assert r.plan() == {"test_lim"}
+
+
+def test_constant_body_comment_and_new_function(repo):
+    r = repo(CALC)
+    r.record()
+    src = CALC["app/calc.py"]
+    r.write({"app/calc.py": src.replace("LIMIT = 10", "LIMIT = 11")})
+    assert r.plan() == {"test_add", "test_add_again"}
+    assert r.plan("select", "--model", "module") == set()
+    r.write({"app/calc.py": src.replace("return 3", "return 4").replace("LIMIT", "# note\n    LIMIT", 1)})
+    assert len(r.plan()) == 3
+    r.write({"app/calc.py": src.rstrip(" ") + "    def brand_new():\n        return 1\n"})
+    assert len(r.plan()) == 3
+
+
+def test_memoized_function_reaches_later_tests(repo):
+    r = repo({"m.py": """
+        import functools
+        @functools.lru_cache
+        def table():
+            return build()
+        def build():
+            return {"a": 1}
+        """, "test_m.py": """
+        import m
+        def test_one():
+            assert m.table()["a"] == 1
+        def test_two():
+            assert m.table()["a"] > 0
+        """})
+    r.record()
+    assert len(r.plan()) == 2
+    r.write({"m.py": open(os.path.join(r.d, "m.py")).read().replace('"a": 1', '"a": -1')})
+    assert r.plan() == set()
+
+
+def test_lazy_global_reaches_later_tests(repo):
+    r = repo({"m.py": """
+        _x = None
+        def get():
+            global _x
+            if _x is None:
+                _x = make()
+            return _x
+        def make():
+            return 5
+        """, "test_m.py": """
+        import m
+        def test_one():
+            assert m.get() == 5
+        def test_two():
+            assert m.get() == 5
+        """})
+    r.record()
+    r.write({"m.py": open(os.path.join(r.d, "m.py")).read().replace("return 5", "return 6")})
+    assert r.plan() == set()
+
+
+def test_wide_fixtures_reach_every_user(repo):
+    r = repo({"m.py": "def make():\n    return 5\ndef close():\n    return 1\n", "conftest.py": """
+        import pytest, m
+        @pytest.fixture(scope="session")
+        def thing():
+            yield m.make()
+            assert m.close()
+        """, "test_a.py": "def test_one(thing):\n    assert thing == 5\ndef test_two(thing):\n    assert thing == 5\ndef test_none():\n    pass\n"})
+    r.record()
+    r.write({"m.py": "def make():\n    return 6\ndef close():\n    return 1\n"})
+    assert r.plan() == {"test_none"}
+    r.write({"m.py": "def make():\n    return 5\ndef close():\n    return 0\n"})
+    assert r.plan() == {"test_none"}
+
+
+def test_generators_resumed_in_another_test(repo):
+    r = repo({"m.py": "def gen():\n    yield 1\n    yield 2\n    yield 3\n", "test_m.py": """
+        import m
+        g = m.gen()
+        def test_one():
+            assert next(g) == 1
+        def test_two():
+            assert next(g) == 2
+        """})
+    r.record()
+    r.write({"m.py": "def gen():\n    yield 1\n    yield 9\n    yield 3\n"})
+    assert r.plan() == set()
+
+
+def test_added_override_and_added_dunder(repo):
+    r = repo({"m.py": "class A:\n    def f(self):\n        return 1\nclass B(A):\n    def g(self):\n        return 2\n", "test_m.py": """
+        import m
+        def test_f():
+            assert m.B().f() == 1
+        def test_truth():
+            assert m.B()
+        def test_other():
+            pass
+        """})
+    r.record()
+    r.write({"m.py": "class A:\n    def f(self):\n        return 1\nclass B(A):\n    def g(self):\n        return 2\n    def f(self):\n        return 7\n"})
+    assert "test_f" not in r.plan() and "test_other" in r.plan()
+    r.write({"m.py": "class A:\n    def f(self):\n        return 1\nclass B(A):\n    def g(self):\n        return 2\n    def __bool__(self):\n        return False\n"})
+    assert "test_truth" not in r.plan()
+
+
+def test_changed_base_class_through_a_subclass_and_an_alias(repo):
+    r = repo({"base.py": "class A:\n    size = 1\n", "mid.py": "from base import A as Root\nclass B(Root):\n    pass\n",
+              "test_m.py": "import mid\ndef test_size():\n    assert getattr(mid.B(), 'si' + 'ze') == 1\ndef test_other():\n    pass\n"})
+    r.record()
+    r.write({"base.py": "class A:\n    size = 2\n"})
+    assert "test_size" not in r.plan()
+
+
+def test_registry_and_enumeration(repo):
+    r = repo({"reg.py": "R = {}\ndef register(f):\n    R[f.__name__] = f\n    return f\n",
+              "plug.py": "from reg import register\n@register\ndef a():\n    return 1\n",
+              "ns.py": "x = 1\n",
+              "test_m.py": """
+        import reg, plug, ns
+        def test_count():
+            assert len(reg.R) == 1
+        def test_names():
+            assert [n for n in vars(ns) if not n.startswith('_')] == ['x']
+        """})
+    r.record()
+    r.write({"plug.py": "from reg import register\n@register\ndef a():\n    return 1\n@register\ndef b():\n    return 2\n"})
+    assert "test_count" not in r.plan()
+    r.git("checkout", "-q", ".")
+    r.write({"ns.py": "x = 1\ny = 2\n"})
+    assert "test_names" not in r.plan()
+
+
+def test_data_files_listings_and_probes(repo):
+    r = repo({"d/a.txt": "1", "test_m.py": """
+        import os
+        def test_read():
+            assert open('d/a.txt').read() == '1'
+        def test_list():
+            assert os.listdir('d') == ['a.txt']
+        def test_probe():
+            assert not os.path.exists('d/b.txt')
+        def test_free():
+            pass
+        """})
+    r.record()
+    assert len(r.plan()) == 4
+    r.write({"d/a.txt": "2"})
+    assert r.plan() == {"test_list", "test_probe", "test_free"}
+    r.write({"d/a.txt": "1", "d/b.txt": "1"})
+    assert r.plan() == {"test_read", "test_free"}
+
+
+def test_new_module_conftest_and_config(repo):
+    r = repo({"m.py": "try:\n    import fast as impl\nexcept ImportError:\n    impl = None\n", "sub/test_s.py": "def test_s():\n    pass\n",
+              "test_m.py": "import m\ndef test_impl():\n    assert m.impl is None\ndef test_free():\n    pass\n"})
+    r.record()
+    r.write({"fast.py": "x = 1\n"})
+    assert "test_impl" not in r.plan() and "test_s" in r.plan()
+    os.unlink(os.path.join(r.d, "fast.py"))
+    r.write({"sub/conftest.py": "import pytest\n@pytest.fixture(autouse=True)\ndef boom():\n    assert 0\n"})
+    assert r.plan() == {"test_impl", "test_free"}
+    os.unlink(os.path.join(r.d, "sub/conftest.py"))
+    r.write({"pytest.ini": "[pytest]\npythonpath = .\naddopts = -x\n"})
+    assert r.plan() == set() and set(t["code"] for t in r.last.values()) == {"configuration-changed"}
+
+
+def test_subprocess_flaky_failed_and_parametrized(repo):
+    r = repo({"m.py": "def f(x):\n    return x\n", "test_m.py": """
+        import os, subprocess, sys, pytest, m
+        def test_sub():
+            subprocess.run([sys.executable, '-c', 'pass'], check=True)
+        def test_fail():
+            assert 0
+        def test_flaky():
+            p = '/tmp/dyetb-flaky-' + os.environ['FLAKY']
+            seen = os.path.exists(p)
+            open(p, 'w').close()
+            assert seen
+        @pytest.mark.parametrize('x', [1, 'a b', 'é::]'])
+        def test_p(x):
+            assert m.f(x) == x
+        """})
+    env = {"FLAKY": str(os.getpid())}
+    r.record(env=env)
+    r.record(env=env)
+    skip = r.plan()
+    assert len(skip) == 3 and all(s.startswith("test_p[") for s in skip)
+    assert r.last["test_sub"]["code"] == "unseen-input"
+    assert r.last["test_flaky"]["code"] in ("unreliable", "last-outcome-failed")
+
+
+def test_branches_keep_each_others_observations(repo):
+    r = repo(CALC)
+    r.record()
+    r.write({"app/calc.py": CALC["app/calc.py"].replace("a + b", "b + a")})
+    r.commit()
+    r.record()
+    assert len(r.plan()) == 3
+    assert len(r.plan("select", "--head", "HEAD~1")) == 3
+
+
+def test_reuse_is_stricter(repo):
+    r = repo({"m.py": "import os, time\ndef env():\n    return os.environ.get('MODE')\ndef now():\n    return time.time()\ndef f():\n    return 1\n",
+              "test_env.py": "import m\ndef test_env():\n    assert m.env() is None\n", "test_now.py": "import m\ndef test_now():\n    assert m.now()\n",
+              "test_f.py": "import m\ndef test_f():\n    assert m.f()\n"})
+    r.record(env={"DYETB_KEY": "k"})
+    assert r.plan("reuse", env={"DYETB_KEY": "k"}) == {"test_f"}
+    assert r.last["test_env"]["code"] == "undeclared-environment" and r.last["test_now"]["code"] == "input-outside-model"
+    assert len(r.plan("select")) == 3
+
+
+def test_unsigned_tampered_and_dirty_records_are_not_reused(repo):
+    r = repo(CALC)
+    r.record()
+    assert r.plan("reuse") == set() and r.last["test_add"]["code"] == "unsigned-record"
+    assert len(r.plan("reuse", "--accept-unsigned")) == 3
+    os.unlink(os.path.join(r.d, ".dyetb/index.sqlite"))
+    r.cli("record", "--out", ".dyetb/two", "--", sys.executable, "-m", "pytest", "-q", env={"DYETB_KEY": "k"})
+    f = next(os.path.join(r.d, ".dyetb/two", n) for n in os.listdir(os.path.join(r.d, ".dyetb/two")) if n.endswith(".jsonl"))
+    with open(f, "a") as fh:
+        fh.write("\n")
+    r.cli("merge", ".dyetb/two", env={"DYETB_KEY": "k"})
+    assert r.plan("reuse") == set()
+
+
+def test_merge_is_idempotent_and_survives_bad_files(repo):
+    r = repo(CALC)
+    r.record()
+    again = json.loads(r.cli("merge", ".dyetb/records", "--json").stdout)
+    assert again["counts"]["duplicate"] == 1 and again["counts"]["tests"] == 0
+    d = os.path.join(r.d, ".dyetb/records")
+    f = next(os.path.join(p, n) for p, _, ns in os.walk(d) for n in ns if n.endswith(".jsonl"))
+    os.unlink(os.path.join(r.d, ".dyetb/index.sqlite"))
+    lines = open(f).read().splitlines()
+    cut = [x for x in lines if '"k":"end"' not in x and '"k":"mods"' not in x]
+    os.unlink(f)
+    open(f + ".part", "w").write("\n".join(cut) + '\n{"k":"te')
+    open(os.path.join(d, "junk.jsonl"), "w").write("not json\n")
+    got = json.loads(r.cli("merge", ".dyetb/records", "--json").stdout)
+    assert got["counts"]["incomplete"] == 1 and got["counts"]["unreadable"] == 1
+    assert r.plan() == set() and r.last["test_add"]["code"] == "incomplete-record"
+
+
+def test_no_index_runs_everything(repo):
+    r = repo(CALC)
+    assert r.plan(ok=(3,)) == set() and r.full["fallback"]["code"] == "no-usable-index"
+
+
+def test_exit_code_and_outcomes_are_the_commands_own(repo):
+    r = repo({"test_m.py": "def test_a():\n    assert 0\n"})
+    assert r.cli("record", "--", sys.executable, "-m", "pytest", "-q", ok=(1,)).returncode == 1
+    r.cli("record", "--", sys.executable, "-c", "raise SystemExit(7)", ok=(7,))
+
+
+def test_plan_is_applied_and_only_to_its_own_tree(repo):
+    r = repo(CALC)
+    r.record()
+    r.write({"app/calc.py": CALC["app/calc.py"].replace("a + b", "b + a")})
+    r.commit()
+    r.cli("select", "--json", ".dyetb/plan.json")
+    out = r.cli("record", "--plan", ".dyetb/plan.json", "--", sys.executable, "-m", "pytest", "-q").stdout
+    assert "2 passed, 1 deselected" in out
+    r.write({"app/calc.py": CALC["app/calc.py"]})
+    r.commit()
+    out = r.cli("record", "--plan", ".dyetb/plan.json", "--", sys.executable, "-m", "pytest", "-q").stdout
+    assert "3 passed" in out and "deselected" not in out
+
+
+def test_measure_reports_missed_failures(repo):
+    r = repo(CALC)
+    r.record()
+    r.cli("select", "--json", ".dyetb/plan.json")
+    r.write({"tests/test_calc.py": CALC["tests/test_calc.py"].replace("== 10", "== 11")})
+    r.cli("record", "--out", ".dyetb/full", "--", sys.executable, "-m", "pytest", "-q", ok=(1,))
+    d = json.loads(r.cli("measure", "--plan", ".dyetb/plan.json", "--records", ".dyetb/full", "--json").stdout)
+    assert d["plan"]["missed_deterministic_failures"] == 1
+
+
+def test_archives_and_generated_files_git_ignores(repo):
+    import zipfile
+    r = repo({"test_m.py": "import sys\nsys.path.insert(0, 'z.zip')\nimport zmod, gen\ndef test_z():\n    assert zmod.f() == gen.V\n"})
+    with zipfile.ZipFile(os.path.join(r.d, "z.zip"), "w") as z:
+        z.writestr("zmod.py", "def f():\n    return 1\n")
+    r.write({"gen.py": "V = 1\n", ".gitignore": ".dyetb/\n__pycache__/\ngen.py\n"})
+    r.commit()
+    r.record()
+    assert r.plan() == {"test_z"}
+    r.write({"gen.py": "V = 2\n"})
+    assert r.plan() == set()
+    r.write({"gen.py": "V = 1\n"})
+    with zipfile.ZipFile(os.path.join(r.d, "z.zip"), "w") as z:
+        z.writestr("zmod.py", "def f():\n    return 2\n")
+    assert r.plan() == set()

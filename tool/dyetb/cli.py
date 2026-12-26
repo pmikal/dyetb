@@ -143,8 +143,17 @@ def main(argv=None):
     from . import attribution, autointent, evidence, intent, matrix, observe, reconcile, refactor, replay, review, suite, warmstatus
     for module in (observe, intent, review, reconcile, replay, attribution, matrix, suite, autointent, evidence, refactor, warmstatus):
         module.add_parser(sub)
+    from .ti import commands as ti_commands
+    ti_commands.add_parsers(sub)
 
+    argv = list(sys.argv[1:] if argv is None else argv)
+    tail = []
+    if argv[:1] == ["record"] and "--" in argv:      # everything after -- is the test command, as given
+        i = argv.index("--")
+        argv, tail = argv[:i], argv[i + 1:]
     a = ap.parse_args(argv)
+    if tail:
+        a.command = tail
     try:
         return _dispatch(a)
     except KeyboardInterrupt:
