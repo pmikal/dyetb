@@ -1,0 +1,330 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "One line of a dyetb record file, format 1",
+ "type": "object",
+ "required": [
+  "k"
+ ],
+ "properties": {
+  "k": {
+   "type": "string"
+  }
+ },
+ "oneOf": [
+  {
+   "properties": {
+    "k": {
+     "const": "head"
+    },
+    "format": {
+     "const": 1
+    },
+    "started": {
+     "type": "number",
+     "minimum": 0
+    },
+    "meta": {
+     "type": "object",
+     "properties": {
+      "run_id": {
+       "type": "string"
+      },
+      "rev": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "tree": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "dirty": {
+       "type": "boolean"
+      },
+      "shard": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "globals": {
+       "type": "object"
+      }
+     }
+    },
+    "env": {
+     "type": "object",
+     "required": [
+      "id",
+      "base",
+      "python",
+      "platform",
+      "options"
+     ]
+    }
+   },
+   "required": [
+    "k",
+    "format",
+    "contract",
+    "started",
+    "meta",
+    "env"
+   ]
+  },
+  {
+   "properties": {
+    "k": {
+     "const": "file"
+    },
+    "i": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "p": {
+     "type": "string",
+     "description": "path"
+    },
+    "b": {
+     "type": "string",
+     "description": "git blob id of the content"
+    }
+   },
+   "required": [
+    "k",
+    "i",
+    "p",
+    "b"
+   ]
+  },
+  {
+   "properties": {
+    "k": {
+     "const": "unit"
+    },
+    "i": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "f": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "file"
+    },
+    "n": {
+     "type": "string",
+     "description": "function, or <module>"
+    },
+    "h": {
+     "type": "string",
+     "description": "token hash"
+    }
+   },
+   "required": [
+    "k",
+    "i",
+    "f",
+    "n",
+    "h"
+   ]
+  },
+  {
+   "properties": {
+    "k": {
+     "const": "set"
+    },
+    "i": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "u": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "description": "unit numbers, ascending, as differences"
+    }
+   },
+   "required": [
+    "k",
+    "i",
+    "u"
+   ]
+  },
+  {
+   "properties": {
+    "k": {
+     "const": "ctx"
+    },
+    "i": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "n": {
+     "type": "string",
+     "description": "empty for a test's own context"
+    },
+    "s": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "set"
+    },
+    "d": {
+     "type": "object",
+     "description": "data files: path to blob, `absent` or `written`"
+    },
+    "e": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "names of environment variables read"
+    },
+    "x": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "flags"
+    },
+    "l": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "folders listed"
+    }
+   },
+   "required": [
+    "k",
+    "i",
+    "n",
+    "s",
+    "d",
+    "e",
+    "x",
+    "l"
+   ]
+  },
+  {
+   "properties": {
+    "k": {
+     "const": "test"
+    },
+    "n": {
+     "type": "string",
+     "description": "node id"
+    },
+    "o": {
+     "enum": [
+      "passed",
+      "failed",
+      "error",
+      "skipped",
+      "xfailed",
+      "xpassed",
+      "timed out",
+      "unknown"
+     ]
+    },
+    "r": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "outcomes of earlier tries in this run"
+    },
+    "t": {
+     "type": "number",
+     "minimum": 0,
+     "description": "seconds"
+    },
+    "c": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "own context"
+    },
+    "w": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "shared contexts it uses"
+    }
+   },
+   "required": [
+    "k",
+    "n",
+    "o",
+    "t",
+    "c",
+    "w"
+   ]
+  },
+  {
+   "properties": {
+    "k": {
+     "const": "mods"
+    },
+    "f": {
+     "type": "string",
+     "description": "test file"
+    },
+    "s": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "set of import-time units it can reach"
+    }
+   },
+   "required": [
+    "k",
+    "f",
+    "s"
+   ]
+  },
+  {
+   "properties": {
+    "k": {
+     "const": "end"
+    },
+    "tests": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "collected": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "mechanism": {
+     "enum": [
+      "sys.monitoring",
+      "sys.settrace",
+      "none"
+     ]
+    },
+    "error": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "ended": {
+     "type": "number",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "k",
+    "tests",
+    "collected",
+    "mechanism",
+    "error",
+    "ended"
+   ]
+  }
+ ]
+}

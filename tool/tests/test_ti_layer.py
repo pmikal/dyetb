@@ -397,3 +397,63 @@ def test_options_and_declared_variables_are_part_of_the_environment(repo):
     run = ["record", "--plan", ".dyetb/p.json", "--", sys.executable, "-m", "pytest"]
     assert "4 deselected" in r.cli(*run, "-q", env=e, ok=(5,)).stdout
     assert "deselected" not in r.cli(*run, "-W", "error", env=e).stdout
+
+
+def test_untracked_files_and_unknown_revisions(repo):
+    r = repo({"m.py": "try:\n    import fast as impl\nexcept ImportError:\n    impl = None\n", "test_m.py": "import m\ndef test_impl():\n    assert m.impl is None\n"})
+    r.write({"notes.md": "x"})
+    r.record()
+    assert r.plan() == {"test_impl"}
+    r.write({"fast.py": "x = 1\n"})
+    assert r.plan() == set()
+    os.unlink(os.path.join(r.d, "fast.py"))
+    import shutil
+    shutil.rmtree(os.path.join(r.d, ".git"))        # another history: the recorded revision is not here
+    r.git("init", "-q")
+    r.write({"other.md": "y"})
+    r.commit()
+    assert r.plan() == set() and r.last["test_impl"]["code"] == "recorded-tree-unknown"
+
+
+def test_compressed_records_keep_their_signature_and_identity(repo):
+    r = repo(CALC)
+    e = {"DYETB_KEY": "k"}
+    r.cli("record", "--gzip", "--out", ".dyetb/z", "--", sys.executable, "-m", "pytest", "-q", env=e)
+    assert sorted(n.split(".", 1)[1] for n in os.listdir(os.path.join(r.d, ".dyetb/z"))) == ["jsonl.gz", "jsonl.sig"]
+    r.cli("merge", ".dyetb/z", env=e)
+    assert len(r.plan("reuse", env=e)) == 3
+
+
+SCHEMAS = os.path.join(os.path.dirname(TOOL), "docs", "contract", "schemas")
+
+
+@pytest.mark.skipif(not os.path.isdir(SCHEMAS), reason="the contract folder is not here")
+def test_live_output_matches_the_contract(repo):
+    """With DYETB_WRITE_FIXTURES=DIR the outputs are also saved as the contract's example fixtures."""
+    js = pytest.importorskip("jsonschema")
+    keep = os.environ.get("DYETB_WRITE_FIXTURES")
+
+    def check(name, schema, text):
+        with open(os.path.join(SCHEMAS, schema + ".schema.json")) as fh:
+            sc = json.load(fh)
+        js.Draft202012Validator.check_schema(sc)
+        for doc in text.splitlines() if schema == "record" else [text]:
+            js.validate(json.loads(doc), sc)
+        if keep:
+            with open(os.path.join(keep, name), "w") as fh:
+                fh.write(text.replace(r.d, "/repo") if text.endswith("\n") else text.replace(r.d, "/repo") + "\n")
+    e = {"DYETB_KEY": "example-key"}
+    r = repo({**CALC, "tests/test_time.py": "import subprocess, sys\ndef test_child():\n    subprocess.run([sys.executable, '-c', ''], check=True)\n"})
+    rec = ["record", "--run-id", "example-1", "--shard", "1/1", "--out", ".dyetb/records", "--", sys.executable, "-m", "pytest", "-q"]
+    r.cli(*rec, env=e)
+    f = next(n for n in os.listdir(os.path.join(r.d, ".dyetb/records")) if n.endswith(".jsonl"))
+    check("record.jsonl", "record", open(os.path.join(r.d, ".dyetb/records", f)).read())
+    check("merge.json", "merge", r.cli("merge", ".dyetb/records", "--json", env=e).stdout)
+    r.write({"app/calc.py": CALC["app/calc.py"].replace("a + b", "a - b"), "tests/test_new.py": "def test_new():\n    pass\n"})
+    r.commit()
+    r.cli("select", "--base", "HEAD~1", "--json", ".dyetb/plan.json")
+    check("select.json", "plan", open(os.path.join(r.d, ".dyetb/plan.json")).read())
+    check("reuse.json", "plan", r.cli("reuse", "--group", "test", "--json", env=e).stdout)
+    check("select-fallback.json", "plan", r.cli("select", "--index", "missing.sqlite", "--json", ok=(3,)).stdout)
+    r.cli("record", "--out", ".dyetb/full", "--run-id", "example-2", "--", sys.executable, "-m", "pytest", "-q", ok=(1,), env=e)
+    check("measure.json", "measure", r.cli("measure", "--plan", ".dyetb/plan.json", "--records", ".dyetb/full", "--json").stdout)

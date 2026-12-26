@@ -1,0 +1,82 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "dyetb measure --json",
+ "type": "object",
+ "required": [
+  "contract",
+  "command",
+  "index",
+  "recording",
+  "unreliable_tests"
+ ],
+ "properties": {
+  "contract": {
+   "type": "string",
+   "pattern": "^1\\."
+  },
+  "command": {
+   "type": "string"
+  },
+  "index": {
+   "type": "object"
+  },
+  "recording": {
+   "type": "object",
+   "required": [
+    "runs",
+    "recorder_share"
+   ]
+  },
+  "unreliable_tests": {
+   "type": "array"
+  },
+  "plan": {
+   "type": "object",
+   "required": [
+    "full_run_tests",
+    "skipped",
+    "skipped_seconds",
+    "failures",
+    "failures_the_plan_runs",
+    "missed_failures",
+    "missed_deterministic_failures"
+   ],
+   "properties": {
+    "full_run_tests": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "skipped": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "failures": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "failures_the_plan_runs": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "missed_deterministic_failures": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "skipped_seconds": {
+     "type": "number",
+     "minimum": 0
+    },
+    "missed_failures": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "id",
+       "known_unreliable"
+      ]
+     }
+    }
+   }
+  }
+ }
+}

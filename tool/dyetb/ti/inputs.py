@@ -33,7 +33,13 @@ def global_sha(rel, raw):
             p = d.pop("project", None) or {}
             tool = {k: v for k, v in (d.pop("tool", None) or {}).items() if k not in OTHER_TOOLS}
             uv = {"uv": tool.pop("uv")} if "uv" in tool else {}
-            dep = [{k: v for k, v in p.items() if k in DEPS}, d.pop("dependency-groups", None), uv]
+            po = tool.pop("poetry", None) or {}
+            pdep = DEPS | {"group", "dev-dependencies", "extras", "source"}
+            po_cfg = {k: v for k, v in po.items() if k not in META | pdep}
+            if po_cfg:
+                tool["poetry"] = po_cfg
+            dep = [{k: v for k, v in p.items() if k in DEPS}, d.pop("dependency-groups", None), uv, d.pop("build-system", None),
+                   {k: v for k, v in po.items() if k in pdep}]
             cfg = [{k: v for k, v in p.items() if k not in DEPS | META}, d, tool]
             return ":".join(blob_sha(json.dumps(x, sort_keys=True, default=str).encode())[:20] for x in (cfg, dep))
         except Exception:  # noqa: BLE001  (no tomllib before 3.11, or not valid TOML: the whole file counts)
@@ -54,7 +60,7 @@ class Tree:
     """The files of a revision, or of the working tree (rev None): {path: blob}, content, units."""
 
     def __init__(self, root, rev=None):
-        self.root, self.rev = root, rev
+        self.root, self.rev, self.store = root, rev, Blobs(root)
         self._units, self._raw, self.blobs = {}, {}, {}
         self.tracked = True
         self._gone, self.ignored = set(), set()
@@ -116,7 +122,7 @@ class Tree:
                     except OSError:
                         r = None
                 else:
-                    r = git(self.root, "cat-file", "blob", self.blobs[p], raw=True)
+                    r = self.store.get(self.blobs[p])
             self._raw[p] = r
         return self._raw[p]
 
@@ -130,6 +136,38 @@ class Tree:
         return {p: global_sha(p, self.raw(p) or b"") for p in self.blobs if is_global(p)}
 
 
-def old_units(root, blob):
-    raw = git(root, "cat-file", "blob", blob, raw=True)
+class Blobs:
+    """Contents by blob id from one `git cat-file --batch` process (a process per file took seconds)."""
+
+    def __init__(self, root):
+        self.root, self.p = root, None
+
+    def get(self, sha):
+        if self.p is None:
+            self.p = subprocess.Popen(["git", "-C", self.root, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL)
+        try:
+            self.p.stdin.write(sha.encode() + b"\n")
+            self.p.stdin.flush()
+            head = self.p.stdout.readline().split()
+            if len(head) != 3 or not head[2].isdigit():
+                return None         # missing (a shallow clone, or a file that was never committed)
+            raw = self.p.stdout.read(int(head[2]))
+            self.p.stdout.read(1)
+            return raw if head[1] == b"blob" else None
+        except OSError:
+            return None
+
+    def close(self):
+        if self.p is not None:
+            self.p.stdin.close()
+            self.p.stdout.close()
+            self.p.wait()
+            self.p = None
+
+    __del__ = close
+
+
+def old_units(blobs, sha):
+    raw = blobs.get(sha)
     return None if raw is None else FileUnits(raw)

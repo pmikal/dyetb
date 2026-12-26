@@ -154,7 +154,7 @@ class Impact:
             self._naming()
 
     def _names_changed(self, p, blob, new):
-        old = old_units(self.root, blob)
+        old = old_units(self.tree.store, blob)
         if old is None or not old.ok:
             return None
         if not hasattr(self, "_reg"):       # can a class of this project act when it is subclassed?
@@ -305,18 +305,19 @@ class Impact:
 
     def tree_delta(self, run):
         """Files added and removed since the revision an observation was recorded on; None if not known."""
-        rev, dirty = run
-        if not rev or dirty:
+        rev, dirty, extra = run
+        if not rev or (dirty and extra is None):
             return None
-        if rev not in self._revs:
+        if run not in self._revs:
             out = git(self.root, "ls-tree", "-r", "-z", "--name-only", rev)
             if out is None:
-                self._revs[rev] = None
+                self._revs[run] = None
             else:
-                old = {p for p in out.split("\0") if p}
+                more = json.loads(extra) if extra else {"added": [], "gone": []}
+                old = ({p for p in out.split("\0") if p} | set(more["added"])) - set(more["gone"])
                 now = set(self.tree.blobs) - self.tree.ignored
-                self._revs[rev] = (now - old, old - now)
-        return self._revs[rev]
+                self._revs[run] = (now - old, old - now)
+        return self._revs[run]
 
     def files(self, aux, run, deps_ids):
         """[reason] from data files, directory listings, probes and new modules."""
@@ -347,7 +348,7 @@ class Impact:
         delta = self.tree_delta(run)
         if delta is None:
             return None
-        key = ("new", run[0])
+        key = ("new", run)
         if key not in self._revs:
             names, dirs = set(), set()
             for p in delta[0]:
@@ -411,7 +412,7 @@ def judge_all(imp, purpose="select"):
     """{test: verdict} for every recorded test. verdict: {"verdict": "unaffected" | "affected" | "unknown", "code", "reasons"}.
     purpose "reuse" asks for more: a pass, the same environment, a trusted record, no input the model leaves out."""
     db, out = imp.db, {}
-    runs = {i: r for i, *r in db.execute("SELECT id, rev, dirty, globals, trust, run_id FROM run")}
+    runs = {i: r for i, *r in db.execute("SELECT id, rev, dirty, extra, globals, trust, run_id FROM run")}
     aux = {i: json.loads(j) for i, j in db.execute("SELECT id, json FROM aux")}
     envs = {i: json.loads(j) for i, j in db.execute("SELECT id, json FROM env")}
     gl = {}
@@ -424,7 +425,8 @@ def judge_all(imp, purpose="select"):
         best = None
         for flips, env, own, shared, ax, outcome, run, complete, passes, started in obs:
             v = None
-            rev, dirty, globs, trust, run_id = runs[run]
+            rev, dirty, extra, globs, trust, run_id = runs[run]
+            at = (rev, dirty, extra)
             a = aux[ax]
             if env != imp.env:
                 v = ("unknown", "other-environment", [{"change": "recorded in another environment"}])
@@ -440,18 +442,16 @@ def judge_all(imp, purpose="select"):
                 if bad:
                     v = ("unknown", "unseen-input", [{"flag": b, "change": UNSEEN[b]} for b in bad])
             if v is None:
-                k = (own, shared, ax, rev, dirty)
+                k = (own, shared, ax, at)
                 if k not in memo:
-                    why = imp.deps(own, shared) + imp.files(a, (rev, dirty), None)
-                    nm = imp.new_modules((rev, dirty))
+                    why = imp.deps(own, shared) + imp.files(a, at, None)
+                    nm = imp.new_modules(at)
                     if nm is not None and nm[0] and (imp.set(own)[0] | imp.set(shared)[0]) & nm[0]:
                         why.append({"change": "a new module has a name that code of this test imports"})
                     memo[k] = why
                 why = list(memo[k])
-                nm = imp.new_modules((rev, dirty))
-                if nm is None and dirty and not why:
-                    pass        # recorded on a working tree with changes: contents compared above, new files not
-                elif nm is not None:
+                nm = imp.new_modules(at)
+                if nm is not None:
                     f = n.split("::", 1)[0]
                     d = next((d for d in nm[1] if not d or f.startswith(d + "/")), None)
                     if d is not None:
@@ -460,6 +460,8 @@ def judge_all(imp, purpose="select"):
                     v = ("removed", "removed", [])
                 elif why:
                     v = ("affected", "dependency-changed", why[:5])
+                elif nm is None:        # a module added since could be picked up by unchanged code
+                    v = ("unknown", "recorded-tree-unknown", [{"change": "the recorded revision is not in this clone", "rev": rev}])
                 elif outcome not in ("passed", "xfailed", "skipped"):
                     v = ("unknown", "last-outcome-" + outcome.replace(" ", "-"), [{"change": "its last run on this code did not pass"}])
                 elif flips:

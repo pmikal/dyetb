@@ -1,0 +1,240 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "dyetb select --json, dyetb reuse --json",
+ "description": "Run every test that is not in `skip`.",
+ "type": "object",
+ "required": [
+  "contract",
+  "command",
+  "head",
+  "model",
+  "fallback",
+  "skip",
+  "run",
+  "counts"
+ ],
+ "properties": {
+  "contract": {
+   "type": "string",
+   "pattern": "^1\\."
+  },
+  "command": {
+   "enum": [
+    "select",
+    "reuse"
+   ]
+  },
+  "base": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "head": {
+   "type": "object",
+   "properties": {
+    "rev": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "tree": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "dirty": {
+     "type": "boolean"
+    }
+   }
+  },
+  "model": {
+   "enum": [
+    "names",
+    "module"
+   ]
+  },
+  "group": {
+   "enum": [
+    "test",
+    "file"
+   ]
+  },
+  "environment": {
+   "type": "string"
+  },
+  "options": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   },
+   "description": "pytest options the skipped results were recorded with"
+  },
+  "fallback": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "required": [
+    "code",
+    "detail"
+   ],
+   "properties": {
+    "code": {
+     "type": "string"
+    },
+    "detail": {
+     "type": "string"
+    }
+   }
+  },
+  "skip": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   },
+   "uniqueItems": true
+  },
+  "run": {
+   "type": "object",
+   "required": [
+    "everything_not_in_skip",
+    "tests"
+   ],
+   "properties": {
+    "everything_not_in_skip": {
+     "const": true
+    },
+    "tests": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "id",
+       "verdict",
+       "code",
+       "reasons",
+       "candidate",
+       "recorded",
+       "duration_s",
+       "failed_before"
+      ],
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "verdict": {
+        "enum": [
+         "affected",
+         "unknown"
+        ]
+       },
+       "code": {
+        "type": "string"
+       },
+       "reasons": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "required": [],
+         "properties": {
+          "change": {
+           "type": "string"
+          },
+          "file": {
+           "type": "string"
+          },
+          "unit": {
+           "type": "string"
+          },
+          "names": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       },
+       "candidate": {
+        "type": "boolean"
+       },
+       "duration_s": {
+        "type": "number",
+        "minimum": 0
+       },
+       "failed_before": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "recorded": {
+        "type": "object",
+        "properties": {
+         "run": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "rev": {
+          "type": [
+           "string",
+           "null"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "unrecorded_test_files": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "results": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "id",
+     "result",
+     "from"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "result": {
+      "const": "passed"
+     },
+     "from": {
+      "type": "object"
+     }
+    }
+   }
+  },
+  "counts": {
+   "type": "object"
+  }
+ },
+ "if": {
+  "properties": {
+   "fallback": {
+    "type": "object"
+   }
+  }
+ },
+ "then": {
+  "properties": {
+   "skip": {
+    "maxItems": 0
+   }
+  }
+ }
+}

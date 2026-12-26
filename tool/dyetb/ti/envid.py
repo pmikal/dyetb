@@ -51,6 +51,9 @@ def options(args):
         if any(a == n or a.startswith(n + "=") or (n.startswith("--") and a.startswith(n)) or (len(n) == 2 and not a.startswith("--") and a.startswith(n))
                for n in NEUTRAL) or (a == "-p" and val in ("no:cacheprovider", "no:randomly", "xdist", "pytest_cov")):
             continue
+        if val is None and "=" in a:        # a project's own option can carry a secret: only a short digest is kept
+            a, _, v = a.partition("=")
+            a += "=#" + _h([v])[:8]
         out.append(a if val is None else a + " " + val)
     return sorted(set(out))
 

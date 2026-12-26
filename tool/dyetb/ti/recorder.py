@@ -63,8 +63,7 @@ class Recorder:
             sysconfig.get_paths()[k] for k in ("stdlib", "platstdlib", "purelib", "platlib")} | {sys.prefix, sys.base_prefix})
         self.tmp = tuple({os.path.realpath(p) + os.sep for p in ("/tmp", "/var/tmp", os.environ.get("TMPDIR", "/tmp"))})
         self.put({"k": "head", "format": RECORD_FORMAT, "contract": CONTRACT, "worker": self.worker, "pid": os.getpid(),
-                  "started": round(time.time(), 3), "meta": json.loads(META or "{}"), "env": environment(self.root, config.invocation_params.args),
-                  "args": [str(a) for a in config.invocation_params.args]})
+                  "started": round(time.time(), 3), "meta": json.loads(META or "{}"), "env": environment(self.root, config.invocation_params.args)})
         self.base = self.new("process")
         self.stack = [self.base]
 

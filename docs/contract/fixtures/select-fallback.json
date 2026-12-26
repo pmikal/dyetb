@@ -1,0 +1,21 @@
+{
+ "command": "select",
+ "contract": "1.0",
+ "counts": {
+  "run": null,
+  "skip": 0
+ },
+ "fallback": {
+  "code": "no-usable-index",
+  "detail": "no index at missing.sqlite"
+ },
+ "head": {
+  "rev": null
+ },
+ "model": "names",
+ "run": {
+  "everything_not_in_skip": true,
+  "tests": []
+ },
+ "skip": []
+}

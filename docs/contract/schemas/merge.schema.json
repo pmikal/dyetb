@@ -1,0 +1,108 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "dyetb merge --json",
+ "type": "object",
+ "required": [
+  "contract",
+  "command",
+  "counts",
+  "files",
+  "index"
+ ],
+ "properties": {
+  "contract": {
+   "type": "string",
+   "pattern": "^1\\."
+  },
+  "command": {
+   "type": "string"
+  },
+  "counts": {
+   "type": "object",
+   "required": [
+    "files",
+    "merged",
+    "incomplete",
+    "duplicate",
+    "unreadable",
+    "tests",
+    "seconds"
+   ],
+   "properties": {
+    "files": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "merged": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "incomplete": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "duplicate": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "unreadable": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "tests": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "seconds": {
+     "type": "number",
+     "minimum": 0
+    }
+   }
+  },
+  "files": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "file",
+     "status",
+     "tests"
+    ],
+    "properties": {
+     "file": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string"
+     },
+     "tests": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "trust": {
+      "enum": [
+       "signed",
+       "unsigned"
+      ]
+     },
+     "run": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    }
+   }
+  },
+  "index": {
+   "type": "object",
+   "required": [
+    "bytes",
+    "tests",
+    "observations",
+    "runs",
+    "environments"
+   ]
+  }
+ }
+}

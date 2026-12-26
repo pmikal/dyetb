@@ -1,0 +1,71 @@
+# 20 shards. One plan for all; each shard records its own part; one job merges. Shadow mode: remove `--plan ../plan/plan.json`.
+name: tests
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+concurrency:                                # one writer of the index at a time
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -e . pytest dyetb   # the environment of the shards, for --env current
+      - uses: actions/cache/restore@v4
+        with:
+          path: .dyetb/index.sqlite
+          key: dyetb-index-${{ github.run_id }}
+          restore-keys: dyetb-index-
+      - if: github.event_name == 'pull_request'
+        run: dyetb select --base "origin/${{ github.base_ref }}" --env current --json plan.json || [ $? = 3 ]
+      - if: github.event_name != 'pull_request'
+        run: echo '{"skip":[],"run":{"tests":[]}}' > plan.json     # main runs everything
+      - uses: actions/upload-artifact@v4
+        with: {name: plan, path: plan.json}
+  test:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false                      # an interrupted shard records nothing that can be used
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -e . pytest pytest-split dyetb
+      - uses: actions/download-artifact@v4
+        with: {name: plan, path: /tmp/plan}
+      - run: >
+          dyetb record --gzip --out /tmp/records --shard ${{ matrix.shard }}/20 --plan /tmp/plan/plan.json --
+          pytest -q --splits 20 --group ${{ matrix.shard }}
+        # DYETB_KEY only here, only for the main branch, and only if you use `reuse`:
+        # env: {DYETB_KEY: "${{ github.ref == 'refs/heads/main' && secrets.DYETB_KEY || '' }}"}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "records-${{ matrix.shard }}", path: /tmp/records, retention-days: 7}
+  merge:
+    needs: test
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install dyetb
+      - uses: actions/cache/restore@v4
+        with:
+          path: .dyetb/index.sqlite
+          key: dyetb-index-${{ github.run_id }}
+          restore-keys: dyetb-index-
+      - uses: actions/download-artifact@v4
+        with: {pattern: records-*, path: /tmp/records}
+      - run: dyetb merge /tmp/records --max-age-days 30 --json merge.json
+      - uses: actions/cache/save@v4
+        with:
+          path: .dyetb/index.sqlite
+          key: dyetb-index-${{ github.run_id }}

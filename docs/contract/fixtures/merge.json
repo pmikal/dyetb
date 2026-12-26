@@ -1,0 +1,33 @@
+{
+ "command": "merge",
+ "contract": "1.0",
+ "counts": {
+  "duplicate": 0,
+  "files": 1,
+  "incomplete": 0,
+  "merged": 1,
+  "seconds": 0.03,
+  "tests": 4,
+  "unreadable": 0
+ },
+ "files": [
+  {
+   "file": ".dyetb/records/example-1-s1of1-main-937.jsonl",
+   "run": "example-1",
+   "status": "merged",
+   "tests": 4,
+   "trust": "signed",
+   "unreadable_lines": 0
+  }
+ ],
+ "index": {
+  "bytes": 81920,
+  "environments": 1,
+  "observations": 4,
+  "path": "/repo/.dyetb/index.sqlite",
+  "runs": 1,
+  "sets": 6,
+  "tests": 4,
+  "units": 10
+ }
+}

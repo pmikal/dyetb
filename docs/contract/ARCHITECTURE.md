@@ -1,0 +1,44 @@
+# How test intelligence works, and where it can be wrong
+
+## Data flow
+
+```
+pytest process ──► record file (immutable JSONL) ──► merge ──► index (SQLite) ──► select / reuse ──► plan ──► pytest
+   any number, any machine                         any order        one file          compares the index with a tree
+```
+
+An **observation** is: test T, in environment E, gave outcome O, having depended on these *units* with these content hashes, these data files and folders.
+Nothing is ever "invalidated". An observation either matches the tree asked about or it does not. So old, branched, rebased, out-of-order and duplicate records
+are harmless; stale evidence only matches less often. Renaming a file makes its units new, and tests that used them run.
+
+A **unit** is a top-level function or method (with the code nested in it), or a module's import-time code (`<module>`: everything outside function bodies, with function headers and class bodies).
+Hashes are over tokens, so comments and formatting do not count. Function level was chosen over line level because line tracing cost several times more in our measurements and a line set is of no use once lines have moved.
+
+## What counts for a test
+
+- code that ran in its setup, call and teardown;
+- code that ran in the fixtures of wider scope that it uses, in their setup and their teardown;
+- import-time code of the modules its file can reach through imports, and of its `conftest.py` files;
+- code that filled shared state it reads: memoized functions (by decorator) and functions that assign module globals;
+- files it opened and folders it listed inside the repository; files that git ignores included;
+- the pytest and dependency configuration, the interpreter, installed packages and pytest options.
+
+## The `names` model
+
+A change to a module's import-time code would affect every test that imports it. Under `--model names` the changed bindings are worked out, and a test is affected when code it ran, or import-time code it reaches, names one of them.
+Names spread through assignments, base classes, decorators and import aliases. If the change is anything but a plain binding (an unknown decorator or call, a possibly registering base class, a star import, a new import of a project module), the whole module counts, as under `module`.
+
+## Known limits
+
+These can make `select` skip a test that would fail:
+
+1. Shared objects changed in place by one test and read by another (a module-level list or dict), when no assignment to a global or caching decorator shows it.
+2. Existence checks (`os.path.exists`, `stat`) made inside libraries. In project code they are recognised by name.
+3. Behaviour that depends on line numbers, source text read without `open`, or on a module being enumerated by a library.
+4. Failures that only follow from another test's failure or from the order of tests. The other test is then run and the change is still red, but the list of failures can be shorter than in a full run.
+5. Extension modules, templates or services built from the repository's sources by a step outside the test run: only files opened from Python are seen.
+6. Clocks, randomness and network: `select` assumes a test that passed keeps passing on unchanged code. `reuse` does not.
+
+Tests that start other processes are never skipped: code in children is not recorded.
+
+Tests that must always run can be run in a separate step without a plan.

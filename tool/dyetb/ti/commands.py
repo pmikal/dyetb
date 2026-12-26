@@ -1,8 +1,10 @@
 """dyetb record, merge, select, reuse, measure. The JSON is the contract (docs/contract/)."""
 import glob
+import gzip
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -25,6 +27,7 @@ def add_parsers(sub):
     r.add_argument("--out", help="folder for the record files (default .dyetb/records/<run id>)")
     r.add_argument("--run-id", help="names this run (default: from CI variables, else time and process)")
     r.add_argument("--shard", help="label of this shard, e.g. 3/20")
+    r.add_argument("--gzip", action="store_true", help="compress the record files when the run is over")
     r.add_argument("--plan", help="apply a plan of select or reuse: its `skip` tests are left out")
     r.add_argument("--plan-order", action="store_true", help="with --plan: also run in the plan's order")
     r.add_argument("--no-record", action="store_true", help="only run the command (with --plan)")
@@ -89,6 +92,16 @@ def revision(root):
     return {"rev": rev, "tree": git(root, "rev-parse", "HEAD^{tree}"), "dirty": dirty}
 
 
+def extra(root, rev):
+    """Files here and not in the revision, and the reverse; None when there are too many to carry."""
+    if not rev["rev"]:
+        return None
+    old = {p for p in (git(root, "ls-tree", "-r", "-z", "--name-only", rev["rev"]) or "").split("\0") if p}
+    now = set(Tree(root).blobs)
+    d = {"added": sorted(now - old), "gone": sorted(old - now)}
+    return d if len(d["added"]) + len(d["gone"]) <= 2000 else None
+
+
 def record(a):
     if not a.command:
         print("dyetb could not run: give the test command after --, e.g. dyetb record -- pytest -q", file=sys.stderr)
@@ -102,8 +115,9 @@ def record(a):
     here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     plugins = [p for p in env.get("PYTEST_PLUGINS", "").split(",") if p]
     if not a.no_record:
+        here = revision(root)
         meta = {"run_id": rid, "shard": a.shard, "ref": e.get("GITHUB_REF"), "event": e.get("GITHUB_EVENT_NAME"),
-                **revision(root), "globals": Tree(root).globals()}
+                **here, "extra": extra(root, here) if here["dirty"] else None, "globals": Tree(root).globals()}
         env.update({"DYETB_RECORD_OUT": out, "DYETB_RECORD_META": json.dumps(meta), "DYETB_RECORD_RUN": rid.replace("/", "_")
                     + ("-s" + a.shard.replace("/", "of") if a.shard else "")})
         env.pop("DYETB_RECORD_OWNER", None)
@@ -135,6 +149,11 @@ def record(a):
                     sha = hashlib.sha256(fh.read()).hexdigest()
                 with open(f + ".sig", "w") as fh:
                     fh.write(signature(sha, key))
+            if a.gzip and not f.endswith(".part"):
+                with open(f, "rb") as src, gzip.open(f + ".gz", "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                os.unlink(f)
+        files = [f + ".gz" if a.gzip and not f.endswith(".part") else f for f in files]
         if a.json_path:
             _emit(a, {"run_id": rid, "out": out, "files": [os.path.basename(f) for f in files], "exit": rc}, 0, " ")
         elif not files:

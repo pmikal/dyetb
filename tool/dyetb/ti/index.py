@@ -21,7 +21,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS run(id INTEGER PRIMARY KEY, sha TEXT UNIQUE, run_id TEXT, worker TEXT, rev TEXT, dirty INT, ref TEXT,
   started REAL, merged REAL, env INT, trust TEXT, complete INT, tests INT, collected INT, mechanism TEXT, cost REAL,
-  wall REAL, globals TEXT, args TEXT, shard TEXT, error TEXT);
+  wall REAL, globals TEXT, args TEXT, shard TEXT, error TEXT, extra TEXT);
 CREATE TABLE IF NOT EXISTS env(id INTEGER PRIMARY KEY, eid TEXT UNIQUE, json TEXT, last REAL);
 CREATE TABLE IF NOT EXISTS path(id INTEGER PRIMARY KEY, p TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS unit(id INTEGER PRIMARY KEY, path INT, name TEXT, h TEXT, blob TEXT, UNIQUE(path, name, h));
@@ -101,7 +101,7 @@ class Index:
     def merge_file(self, path, key=None):
         """One record file, in one transaction. Returns a summary; a file merged before is a no-op."""
         raw_sha = hashlib.sha256()
-        with open(path, "rb") as fh:
+        with (gzip.open if path.endswith(".gz") else open)(path, "rb") as fh:       # the content: compressed or not is the same record
             for block in iter(lambda: fh.read(1 << 20), b""):
                 raw_sha.update(block)
         sha = raw_sha.hexdigest()
@@ -153,12 +153,13 @@ class Index:
             self.db.execute("UPDATE env SET last=max(last, ?) WHERE id=?", (head["started"], env))
             run = self.db.execute(
                 "INSERT INTO run(sha,run_id,worker,rev,dirty,ref,started,merged,env,trust,complete,tests,collected,mechanism,cost,wall,"
-                "globals,args,shard,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "globals,args,shard,error,extra) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (sha, meta.get("run_id"), head.get("worker"), meta.get("rev"), int(bool(meta.get("dirty", True))), meta.get("ref"),
                  head["started"], time.time(), env, trust, int(whole), len(tests), (end or {}).get("collected"),
                  (end or {}).get("mechanism"), (end or {}).get("own_cost_s"), (end["ended"] - head["started"]) if end else None,
                  json.dumps(meta.get("globals") or {}, sort_keys=True), json.dumps(head.get("args")), meta.get("shard"),
-                 (end or {}).get("error") if end else "interrupted")).lastrowid
+                 (end or {}).get("error") if end else "interrupted",
+                 json.dumps(meta["extra"], sort_keys=True) if meta.get("extra") else None)).lastrowid
             pid = {i: self.one("path", "p", p) for i, (p, _) in files.items()}
             uid = {}
             for i, (f, n, h) in units.items():
@@ -267,7 +268,7 @@ def signature(sha, key):
 
 def _signed(path, sha, key):
     try:
-        with open(path + ".sig") as fh:
+        with open((path[:-3] if path.endswith(".gz") else path) + ".sig") as fh:
             return hmac.compare_digest(fh.read().strip(), signature(sha, key))
     except OSError:
         return False

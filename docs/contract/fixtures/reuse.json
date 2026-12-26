@@ -1,0 +1,105 @@
+{
+ "base": null,
+ "command": "reuse",
+ "contract": "1.0",
+ "counts": {
+  "by_code": {
+   "dependency-changed": 2,
+   "unseen-input": 1
+  },
+  "candidates": 0,
+  "recorded": 4,
+  "recorded_seconds": 0.0,
+  "run": 3,
+  "seconds": 0.02,
+  "skip": 1,
+  "skip_seconds": 0.0
+ },
+ "environment": "current",
+ "fallback": null,
+ "group": "test",
+ "head": {
+  "dirty": false,
+  "rev": "ee4ba823d46602f8156c80db273f2fec108caf1c",
+  "tree": "9ac54d5ac3507d1f995c5360221b46e84c69dcdf"
+ },
+ "model": "module",
+ "options": [],
+ "results": [
+  {
+   "from": {
+    "rev": "d719848b46d63e57480af9eef55e3d0163b78cc9",
+    "run": "example-1"
+   },
+   "id": "tests/test_calc.py::test_lim",
+   "result": "passed"
+  }
+ ],
+ "run": {
+  "everything_not_in_skip": true,
+  "tests": [
+   {
+    "candidate": false,
+    "code": "dependency-changed",
+    "duration_s": 0.0,
+    "failed_before": 0,
+    "id": "tests/test_calc.py::test_add_again",
+    "reasons": [
+     {
+      "change": "changed",
+      "file": "app/calc.py",
+      "unit": "add"
+     }
+    ],
+    "recorded": {
+     "rev": "d719848b46d63e57480af9eef55e3d0163b78cc9",
+     "run": "example-1"
+    },
+    "verdict": "affected"
+   },
+   {
+    "candidate": false,
+    "code": "dependency-changed",
+    "duration_s": 0.001,
+    "failed_before": 0,
+    "id": "tests/test_calc.py::test_add",
+    "reasons": [
+     {
+      "change": "changed",
+      "file": "app/calc.py",
+      "unit": "add"
+     }
+    ],
+    "recorded": {
+     "rev": "d719848b46d63e57480af9eef55e3d0163b78cc9",
+     "run": "example-1"
+    },
+    "verdict": "affected"
+   },
+   {
+    "candidate": false,
+    "code": "unseen-input",
+    "duration_s": 0.009,
+    "failed_before": 0,
+    "id": "tests/test_time.py::test_child",
+    "reasons": [
+     {
+      "change": "starts another process, whose code is not recorded",
+      "flag": "subprocess"
+     }
+    ],
+    "recorded": {
+     "rev": "d719848b46d63e57480af9eef55e3d0163b78cc9",
+     "run": "example-1"
+    },
+    "verdict": "unknown"
+   }
+  ],
+  "unrecorded_test_files": [
+   "tests/test_new.py"
+  ]
+ },
+ "skip": [
+  "tests/test_calc.py::test_lim"
+ ]
+}

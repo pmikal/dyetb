@@ -1,0 +1,35 @@
+# One job. The index travels in the Actions cache: written on main, read by pull requests.
+name: tests
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}              # select reads the recorded revisions from git
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -e . pytest dyetb
+      - uses: actions/cache/restore@v4
+        with:
+          path: .dyetb/index.sqlite
+          key: dyetb-index-${{ github.run_id }}
+          restore-keys: dyetb-index-
+      - name: Plan
+        if: github.event_name == 'pull_request'
+        run: dyetb select --base "origin/${{ github.base_ref }}" --env current --json plan.json || [ $? = 3 ]
+      - name: Test
+        run: |
+          if [ -f plan.json ]; then dyetb record --plan plan.json --plan-order -- pytest -q
+          else dyetb record -- pytest -q; fi
+      - name: Merge
+        if: always() && github.ref == 'refs/heads/main'
+        run: dyetb merge .dyetb/records --max-age-days 30
+      - uses: actions/cache/save@v4
+        if: always() && github.ref == 'refs/heads/main'
+        with:
+          path: .dyetb/index.sqlite
+          key: dyetb-index-${{ github.run_id }}
