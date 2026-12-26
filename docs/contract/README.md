@@ -70,6 +70,8 @@ file-existence checks, subprocesses, undeclared environment variables). Everythi
 Size and cost of the index; with a plan and the records of a full run on the same tree, what the plan would have skipped and which failures it would
 have missed. `missed_deterministic_failures` is the number to watch: failures of skipped tests that are not known to be unreliable.
 
+`dyetb record` also keeps what it reads from the source files in `.dyetb/cache/` (by content, per Python version). It is only a speed-up: it may be deleted, and one written by another version of dyetb is not used. Anyone who can write it can change what is recorded, so treat it like the index: written on the main branch only.
+
 ### `dyetb check --index FILE`, `dyetb report`
 
 `dyetb check` tries recorded tests of the changed functions first when an index is there (`--index`, default `.dyetb/index.sqlite`; `--no-index` turns it off). An old index is fine: it decides what is tried first, and a detection is confirmed as always. In `check --json`, `index.mode` is `none`, `partial` or `current`, and every entry of `verdicts` has a `class`:

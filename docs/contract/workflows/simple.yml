@@ -15,7 +15,9 @@ jobs:
       - run: pip install -e . pytest dyetb
       - uses: actions/cache/restore@v4
         with:
-          path: .dyetb/index.sqlite
+          path: |
+            .dyetb/index.sqlite
+            .dyetb/cache
           key: dyetb-index-${{ github.run_id }}
           restore-keys: dyetb-index-
       - name: Plan
@@ -31,5 +33,7 @@ jobs:
       - uses: actions/cache/save@v4
         if: always() && github.ref == 'refs/heads/main'
         with:
-          path: .dyetb/index.sqlite
+          path: |
+            .dyetb/index.sqlite
+            .dyetb/cache
           key: dyetb-index-${{ github.run_id }}
