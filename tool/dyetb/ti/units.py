@@ -10,7 +10,10 @@ A file that cannot be parsed is one unit, "<module>", hashed by its bytes."""
 import ast
 import hashlib
 import io
+import json
+import os
 import re
+import sys
 import tokenize
 
 MODULE = "<module>"
@@ -122,6 +125,13 @@ class FileUnits:
         mod += [t[2] for t in toks[i:]]
         self.units[MODULE] = _h(mod)
 
+    def __getattr__(self, name):        # a file taken from the parse cache: read only when something asks for the source itself
+        if name in ("text", "tree") and "raw" in self.__dict__:
+            full = FileUnits(self.raw)
+            self.text, self.tree = full.text, full.tree
+            return self.__dict__[name]
+        raise AttributeError(name)
+
     def at(self, line):
         lo, hi = 0, len(self.spans)
         while lo < hi:
@@ -155,6 +165,36 @@ class FileUnits:
                 visit(self.tree.body, "", set())
             self._lazy.pop(MODULE, None)
         return self._lazy
+
+    def bases(self):
+        """{class: its bases} by last name, for the classes of the file."""
+        if not hasattr(self, "_bases"):
+            self._bases = {}
+            for n in ast.walk(self.tree) if self.tree else ():
+                if isinstance(n, ast.ClassDef):
+                    self._bases.setdefault(n.name, []).extend(getattr(b, "attr", getattr(b, "id", "")) for b in n.bases)
+        return self._bases
+
+    def memoized(self):
+        """The functions under a decorator that says cache (lru_cache, cache, cached, memoize...)."""
+        if not hasattr(self, "_memo"):
+            self._memo, lines = set(), self.text.split("\n")
+            for a, _, u in self.spans:
+                for ln in lines[a - 1:a + 20]:
+                    s = ln.strip()
+                    if s.startswith(("def ", "async def ")):
+                        break
+                    if s.startswith("@") and re.search("cache|memo|once|singleton", s, re.I):
+                        self._memo.add(u)
+                        break
+        return self._memo
+
+    def specs(self):
+        """The file's import statements, as imports.ImportGraph wants them."""
+        if not hasattr(self, "_specs"):
+            from ..imports import _specs
+            self._specs = _specs(self.text, self.tree) if self.tree else []
+        return self._specs
 
     def referring(self, names):
         """The units whose text holds one of `names` as a word, in code, strings or comments."""
@@ -375,3 +415,70 @@ def _fills(fn, own_attrs=(), writes=None):
                     return "any"
                 kind = "own"
     return kind
+
+
+class ParseCache:
+    """What the recorder needs of a source file, by content (git blob id), kept between runs: reading it from the source is
+    a large part of the cost of recording. Written by one version of these rules on one Python version, else not used."""
+    KEYS = ("units", "spans", "ok", "_lazy", "_bases", "_memo", "_specs")
+    MOST = 20000
+
+    def __init__(self, path):
+        self.path, self.used, self.new, self.hits = path, {}, 0, 0
+        self.stamp = "%d.%d-%s" % (*sys.version_info[:2], self._rules())
+        self.old = self._load()
+
+    @staticmethod
+    def _rules():
+        h = hashlib.sha256()
+        here = os.path.dirname(os.path.abspath(__file__))
+        for p in (os.path.join(here, "units.py"), os.path.join(os.path.dirname(here), "imports.py")):
+            with open(p, "rb") as fh:
+                h.update(fh.read())
+        return h.hexdigest()[:20]
+
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                d = json.load(fh)
+            return d["files"] if d["stamp"] == self.stamp and isinstance(d["files"], dict) else {}
+        except (OSError, ValueError, KeyError, TypeError):
+            return {}
+
+    def get(self, raw):
+        blob = blob_sha(raw)
+        fu = self.used.get(blob)
+        if fu is None:
+            got = self.old.get(blob)
+            if isinstance(got, list) and len(got) == len(self.KEYS):
+                fu = FileUnits.__new__(FileUnits)
+                fu.blob, fu.items, fu.raw = blob, [], raw
+                fu.__dict__.update(zip(self.KEYS, got))
+                fu._memo = set(fu._memo)
+                self.hits += 1
+            else:
+                fu = FileUnits(raw)
+                fu.lazy(), fu.bases(), fu.memoized(), fu.specs()
+                if fu.ok:       # the syntax trees of a large project take hundreds of MB; __getattr__ makes them again
+                    del fu.text, fu.tree
+                fu.raw = raw
+                self.new += 1
+            self.used[blob] = fu
+        return fu
+
+    def save(self):
+        """Other processes of the run (xdist workers) may have written since: keep theirs."""
+        if not self.new:
+            return
+        out = {b: [fu.units, fu.spans, fu.ok, fu.lazy(), fu.bases(), sorted(fu.memoized()), fu.specs()] for b, fu in self.used.items()}
+        keep = {**self.old, **self._load()}
+        if len(keep) + len(out) <= self.MOST:
+            out = {**keep, **out}
+        tmp = "%s.%d.tmp" % (self.path, os.getpid())
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"stamp": self.stamp, "files": out}, separators=(",", ":")))
+            os.replace(tmp, self.path)
+        except OSError:
+            pass

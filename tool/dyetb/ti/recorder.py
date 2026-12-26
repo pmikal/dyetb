@@ -17,13 +17,12 @@ Shared state. A function memoized by functools, or one that writes a module glob
 is then only read. A context that names such a function or global also depends on all the filling function
 reached in the process. A function that looks at a container or attribute and fills it (`if k not in self.cache: ...`) counts with all it
 has reached so far in the process. An object changed by one function and read by another is not seen (contract, limits)."""
-import ast
 import atexit
+import copy
 import dis
 import gc
 import json
 import os
-import re
 import sys
 import sysconfig
 import threading
@@ -32,7 +31,7 @@ import time
 import pytest
 
 from . import CONTRACT, RECORD_FORMAT
-from .units import MODULE, FileUnits, blob_sha
+from .units import MODULE, FileUnits, ParseCache, blob_sha
 
 OUT, META = os.environ.get("DYETB_RECORD_OUT"), os.environ.get("DYETB_RECORD_META")
 CLOCK = {"time", "time_ns", "monotonic", "perf_counter", "now", "utcnow", "today", "localtime", "gmtime"}
@@ -70,6 +69,7 @@ class Recorder:
         self.tmp = tuple({os.path.realpath(p) + os.sep for p in ("/tmp", "/var/tmp", os.environ.get("TMPDIR", "/tmp"))})
         self.put({"k": "head", "format": RECORD_FORMAT, "contract": CONTRACT, "worker": self.worker, "pid": os.getpid(),
                   "started": round(time.time(), 3), "meta": json.loads(META or "{}"), "env": environment(self.root, config.invocation_params.args)})
+        self.parsed = ParseCache(os.path.join(self.root, ".dyetb", "cache", "parsed-%d.%d.json" % sys.version_info[:2]))
         self.importing, self.imports, self.hooks = 0, {}, self.new("hooks")
         self.base = self.new("process")
         self.stack = [self.base]
@@ -309,9 +309,8 @@ class Recorder:
             fu = self.file_units(self.rel(code.co_filename))
             cls = fu.lazy().get(name)
             if cls:
-                for n in ast.walk(fu.tree):
-                    if isinstance(n, ast.ClassDef) and n.name == cls.rsplit(".", 1)[-1]:
-                        self.makers.update([n.name] + [getattr(b, "attr", getattr(b, "id", "")) for b in n.bases])
+                n = cls.rsplit(".", 1)[-1]
+                self.makers.update([n] + fu.bases().get(n, []))
                 self.watch[code] = "use"
             elif name.endswith(".__init__"):
                 self.watch[code] = "birth" if name.split(".")[-2] in self.makers else "later"
@@ -438,13 +437,23 @@ class Recorder:
         if fu is None:
             try:
                 with open(self.root + rel, "rb") as fh:
-                    fu = FileUnits(fh.read())
+                    fu = copy.copy(self.parsed.get(fh.read()))      # its own number per path: two files can have one content
             except OSError:
                 fu = FileUnits(b"\0missing")
             fu.id = len(self.funits)
             self.funits[rel] = fu
             self.put({"k": "file", "i": fu.id, "p": rel, "b": fu.blob})
         return fu
+
+    def specs(self, rel):
+        """The import statements of a file, or None if there is no such file."""
+        if rel in self.funits:
+            return self.funits[rel].specs()
+        try:
+            with open(self.root + rel, "rb") as fh:
+                return self.parsed.get(fh.read()).specs()
+        except OSError:
+            return None
 
     def unit(self, rel, name):
         key = (rel, name)
@@ -476,7 +485,7 @@ class Recorder:
                     | ({"fs-probe"} if names & PROBE else set())
                 got = (self.unit(rel, name), marks if name != MODULE else set(), names, {(rel, w) for w in writes}, rel, name)
                 if name != MODULE:
-                    if _memoized(fu, name):
+                    if name in fu.memoized():
                         got[3].add((None, name.split("#")[0].rsplit(".", 1)[-1]))
                     self.by_name.setdefault((rel, name.split("#")[0].rsplit(".", 1)[-1]), set()).add(code)
                     self.parts.setdefault(got[0], set()).add(code)
@@ -542,19 +551,6 @@ def _global_writes(code):
     if not any(o in ops for o in GLOBAL_OPS):       # disassembling every function cost more than all the rest
         return ()
     return {i.argval for i in dis.get_instructions(code) if i.opname in ("STORE_GLOBAL", "DELETE_GLOBAL")}
-
-
-def _memoized(fu, name):
-    """A decorator that says cache (lru_cache, cache, cached, memoize...)."""
-    for a, _, u in fu.spans:
-        if u == name:
-            for ln in fu.text.split("\n")[a - 1:a + 20]:
-                s = ln.strip()
-                if s.startswith(("def ", "async def ")):
-                    return False
-                if s.startswith("@") and re.search("cache|memo|once|singleton", s, re.I):
-                    return True
-    return False
 
 
 R = None
@@ -733,6 +729,7 @@ def _finish(config):
             r.emit_ctx("hooks", r.hooks)
             r.put_fills()
             module_deps(r)
+            r.parsed.save()
         r.cost += time.perf_counter() - t
     except Exception as e:  # noqa: BLE001
         r.error = "%s: %s" % (type(e).__name__, e)

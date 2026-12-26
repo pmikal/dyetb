@@ -652,3 +652,44 @@ def test_a_conftest_hook_counts_for_every_test(repo):
     assert r.plan() == {"test_1"}
     r.write({"m.py": "S = []\ndef start():\n    S.append(value())\ndef value():\n    return 2\n"})
     assert r.plan() == set()
+
+
+def test_parsed_files_are_kept_between_runs(repo):
+    """The records are the same with and without the parse cache, also when the cache is broken or by other rules."""
+    m = "import functools\nfrom q import V\nclass B:\n    pass\nclass C(B):\n    def __init__(self):\n        self.c = {}\n    def get(self, k):\n        if k not in self.c:\n" \
+        "            self.c[k] = work(k)\n        return self.c[k]\ndef work(k):\n    return k + V\n@functools.lru_cache\ndef memo():\n    return work(1)\nS = C()\n"
+    r = repo({"m.py": m, "q.py": "V = 1\n", "same.py": "V = 1\n", "test_m.py":
+              "import m, same\ndef test_1():\n    assert m.S.get(1) == 2 and m.memo() == 2\ndef test_2():\n    assert m.S.get(1) == 2 and m.memo() == 2\n"})
+    cache = os.path.join(r.d, ".dyetb/cache")
+
+    def lines():
+        r.cli("record", "--out", ".dyetb/one", "--", sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider")
+        d = os.path.join(r.d, ".dyetb/one")
+        f, = os.listdir(d)
+        with open(os.path.join(d, f)) as fh:
+            raw = [json.loads(ln) for ln in fh]
+        os.unlink(os.path.join(d, f))
+        assert raw[-1]["error"] is None
+        by = lambda k: [x for x in raw if x["k"] == k]  # noqa: E731
+        files = {x["i"]: (x["p"], x["b"]) for x in by("file")}
+        units = {x["i"]: (*files[x["f"]], x["n"], x["h"]) for x in by("unit")}
+        sets = {x["i"]: sorted(units[sum(x["u"][:i + 1])] for i in range(len(x["u"]))) for x in by("set")}
+        ctx = {x["i"]: (x["n"], sets[x["s"]], x["x"], sorted(units[u] for u in x["z"])) for x in by("ctx")}
+        return {"tests": {x["n"]: (x["o"], ctx[x["c"]], x["w"]) for x in by("test")}, "wide": sorted(c for c in ctx.values() if c[0]),
+                "fills": sorted((units[x["u"]], sets[x["s"]]) for x in by("fill")), "mods": {x["f"]: sets[x["s"]] for x in by("mods")}}
+    cold = lines()
+    name, = os.listdir(cache)
+    path = os.path.join(cache, name)
+    kept = open(path).read()
+    assert len(cold["fills"]) == 2 and "test_m.py" not in kept      # by content, not by path
+    assert lines() == cold and open(path).read() == kept
+    for bad in ("{", "[]", '{"stamp": 1, "files": {}}', kept.replace('"stamp":"', '"stamp":"x'), json.dumps({**json.loads(kept), "files": {k: [1] for k in json.loads(kept)["files"]}})):
+        with open(path, "w") as fh:
+            fh.write(bad)
+        assert lines() == cold
+    assert json.loads(open(path).read()) == json.loads(kept)
+    r.write({"q.py": "V = 2 - 1\n"})
+    r.record()
+    assert r.plan() == {"test_1", "test_2"}
+    r.write({"m.py": m.replace("k + V", "V + k")})
+    assert r.plan() == set()

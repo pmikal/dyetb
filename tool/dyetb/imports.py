@@ -305,7 +305,7 @@ class ImportGraph:
         """root: the copy. import_dirs: folders (relative) that are on sys.path ("" = root).
         store: a SpecStore, so files parsed on an earlier run are not parsed again.
         deadline: raises budget.BudgetEnded when it passes while files are read. only: look at these files alone.
-        parsed: a function from a path to (source, syntax tree) or None, for files already parsed elsewhere."""
+        parsed: a function from a path to its _specs or None, for files already parsed elsewhere."""
         from . import budget
         self.root = root
         self.store, self.known = store, parsed
@@ -356,7 +356,7 @@ class ImportGraph:
     def _read(self, rel):
         have = self.known(rel) if self.known is not None else None
         if have is not None:
-            return _specs(*have)
+            return have
         try:
             with open(os.path.join(self.root, rel), "rb") as fh:
                 raw = fh.read()

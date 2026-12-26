@@ -38,7 +38,7 @@ def module_deps(r):
     files = loaded | set(tests) | others | {p for t in {os.path.dirname(t) + "/x" if "/" in t else "x" for t in [*tests, *others]}
                                             for p in over(t) if os.path.isfile(r.root + p)}
     g = ImportGraph(root, sorted(dirs), only=files,
-                    parsed=lambda p: (r.funits[p].text, r.funits[p].tree) if p in r.funits and r.funits[p].tree else None)
+                    parsed=r.specs)
     memo = {}
 
     def forward(rel):
