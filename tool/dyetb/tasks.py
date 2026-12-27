@@ -82,6 +82,7 @@ def build(finding, root, tasks_dir=DEFAULT_DIR, path_arg=".", base=None):
     task["diff"] = diff(rel, raw, broken)
     task["tests_that_ran_and_passed"] = passed[:3]
     task["tests_that_ran_and_passed_total"] = len(passed)
+    task["not_certain"] = finding.get("checked_against") or None      # why the verdict rests on part of the tests
     task["goal"] = GOAL
     task["suggested_test_file"] = suggested_test(finding, passed)
     task["verify"] = verify_command(finding["id"], task["suggested_test_file"], tasks_dir, path_arg)
@@ -93,10 +94,13 @@ def build(finding, root, tasks_dir=DEFAULT_DIR, path_arg=".", base=None):
 def markdown(task, setup=None):
     """The task as text an agent can be handed. setup: an extra first step (the PR comment's
     "write the task files first"), or None."""
-    L = ["# dyetb task %s: no test noticed a break at %s:%d" % (task["id"], task["file"], task["line"]), "",
+    unsure = task.get("not_certain")
+    L = ["# dyetb task %s: %s a break at %s:%d" % (task["id"], "NOT CERTAIN, only part of the tests was tried: none of those noticed" if unsure
+                                                   else "no test noticed", task["file"], task["line"]), "",
          "- Finding: `%s`" % task["id"],
          "- File: `%s`, line %d%s" % (task["file"], task["line"], ", in `%s()`" % task["func"] if task.get("func") else ""),
          "- Break: %s%s" % (task["description"], " (unstable: only some runs noticed it)" if task.get("status") == "unstable" else ""),
+         ] + (["- **Not certain:** %s." % unsure, "- An existing test that was not tried may already notice this break. Look for one before writing a new test."] if unsure else []) + [
          "", "## The break", "", "```diff", task["diff"].rstrip("\n"), "```", "",
          "## Tests that ran this line and still passed", ""]
     ts = task["tests_that_ran_and_passed"]
