@@ -68,7 +68,7 @@ else:
     check("none: without the configuration svc's tests do not pass on unchanged code (the gap the configuration closes)",
           any(n.startswith("svc/tests/test_rates.py::") for n in npc), npc)
     check("none: tools/gen.py checked (detection counts it as source)", "tools/gen.py" in r["files"])
-for run, words in (("bad-key", ["unknown key test_roots", "known: arid_calls, disable_rules, roots, source"]),
+for run, words in (("bad-key", ["unknown key test_roots", "known: arid_calls, disable_rules, reuse_env, roots, source"]),
                    ("both", ["both .dyetb.toml and [tool.dyetb] in pyproject.toml"]),
                    ("bad-path", ["roots[0].cwd", "is outside"])):
     err = rd(run + ".err")
