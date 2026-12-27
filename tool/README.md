@@ -116,6 +116,25 @@ To paste into your agent instructions (`AGENTS.md` or `CLAUDE.md`):
   run `dyetb mark <id> not-useful --reason "<one sentence why>"` (the task gives the command).
 ```
 
+### Only the tests written for a change (`--tests`)
+
+```
+dyetb check --base main --tasks .dyetb/tasks --tests tests/test_new.py [MORE_FILES]
+```
+
+For the loop of an agent that has just written tests: the changed lines are broken and **only the named test files** are run. No coverage map, no
+screening of other tests, no wider check, nothing stored. The named files run once on unchanged code, with coverage to see which test runs which line,
+then against each break. A test that catches a break must pass again on unchanged code and catch it a second time, as in every check.
+
+- A break they miss is reported as **"the tests for this change do not notice"**. It says nothing about the rest of the suite, which was not run.
+- Changed lines the named tests do not run at all are listed too.
+- With an [index of recorded runs](../docs/contract/README.md) (`.dyetb/index.sqlite`, or `--index PATH`), each of these also says how many *other* tests
+  are recorded as running that function, with examples. The index knows functions, not lines, and running is not checking: it says where to look before
+  writing a duplicate, not that the line is protected.
+- The task names the change's own test file, and `dyetb verify ID tests/test_new.py` accepts it only if a test in it fails on the break.
+- Exit codes are those of `check`; `2` when a named file does not exist or the named tests cannot run.
+- `--tests` takes every word after it, so put PATH before it.
+
 ## `dyetb keep` (experimental)
 
 ```

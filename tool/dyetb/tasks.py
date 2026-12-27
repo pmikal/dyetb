@@ -16,6 +16,8 @@ import shlex
 FORMAT = 1
 GOAL = ("Write a test that passes on the current code and fails with this diff applied. "
         "Add a new test, do not edit existing tests or source.")
+SCOPED_GOAL = ("Change the tests you wrote for this change, or add one, so that they pass on the current code and one of them "
+               "fails with this diff applied. Do not edit the source or tests that were there before.")
 DEFAULT_DIR = ".dyetb/tasks"
 
 
@@ -84,6 +86,10 @@ def build(finding, root, tasks_dir=DEFAULT_DIR, path_arg=".", base=None):
     task["tests_that_ran_and_passed_total"] = len(passed)
     task["goal"] = GOAL
     task["suggested_test_file"] = suggested_test(finding, passed)
+    if finding.get("scoped"):       # dyetb check --tests: only the named files were run
+        from .scoped import others_text
+        task.update({"scoped": True, "goal": SCOPED_GOAL, "suggested_test_file": finding["test_file"], "label": finding["label"],
+                     "other_tests": finding["other_tests"], "other_tests_text": others_text(finding["other_tests"])})
     task["verify"] = verify_command(finding["id"], task["suggested_test_file"], tasks_dir, path_arg)
     task["mark"] = mark_command(finding["id"], path_arg)
     task["tasks_dir"] = tasks_dir
@@ -93,19 +99,23 @@ def build(finding, root, tasks_dir=DEFAULT_DIR, path_arg=".", base=None):
 def markdown(task, setup=None):
     """The task as text an agent can be handed. setup: an extra first step (the PR comment's
     "write the task files first"), or None."""
-    L = ["# dyetb task %s: no test noticed a break at %s:%d" % (task["id"], task["file"], task["line"]), "",
+    scoped = task.get("scoped")
+    L = ["# dyetb task %s: %s a break at %s:%d" % (task["id"], task["label"] if scoped else "no test noticed", task["file"], task["line"]), "",
          "- Finding: `%s`" % task["id"],
          "- File: `%s`, line %d%s" % (task["file"], task["line"], ", in `%s()`" % task["func"] if task.get("func") else ""),
          "- Break: %s%s" % (task["description"], " (unstable: only some runs noticed it)" if task.get("status") == "unstable" else ""),
-         "", "## The break", "", "```diff", task["diff"].rstrip("\n"), "```", "",
+         ] + ([task["other_tests_text"]] if task.get("other_tests_text") else []) + ["", "## The break", "", "```diff", task["diff"].rstrip("\n"), "```", "",
          "## Tests that ran this line and still passed", ""]
     ts = task["tests_that_ran_and_passed"]
     L += ["- `%s`" % t for t in ts] or ["- (none passed)"]
     more = task.get("tests_that_ran_and_passed_total", len(ts)) - len(ts)
     if more > 0:
         L.append("- and %d more" % more)
+    if scoped:
+        L += ["", "Only the tests for this change were run; dyetb did not check the rest of the suite."]
     L += ["", "## Goal", "", task["goal"], "",
-          "Put the new test in `%s` (or another new file; then change the path in the command below)."
+          ("The test belongs in `%s` (for another file, change the path in the command below)." if scoped else
+           "Put the new test in `%s` (or another new file; then change the path in the command below).")
           % task["suggested_test_file"], "", "## Verify", ""]
     if setup:
         L += [setup, ""]

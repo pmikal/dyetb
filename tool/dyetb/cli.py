@@ -62,6 +62,9 @@ def main(argv=None):
                         "(minutes, or with a unit: 30s, 5m; default: 2%% of the budget, 1 s to 30 s, as before)")
     c.add_argument("--tasks", dest="tasks_dir", metavar="DIR",
                    help="agent mode: write one task per finding (DIR/<id>.md and .json) for `dyetb verify`")
+    c.add_argument("--tests", nargs="+", metavar="FILE",
+                   help="run only these test files (the tests written for the change) against the changed lines: no coverage map, no screening "
+                        "and no wider check. A survivor then means these tests do not notice; it says nothing about other tests")
     c.add_argument("--index", metavar="PATH", help="index of recorded test runs (dyetb record, dyetb merge): tests that ran the changed functions "
                    "before are tried first (default: .dyetb/index.sqlite when it is there)")
     c.add_argument("--no-index", action="store_true", help="do not use an index")
@@ -181,12 +184,15 @@ def _dispatch(a):
         return a.handler(a)
     if a.cmd == "check":
         from .check import run_check
+        if a.tests and (a.full or a.coverage_data):
+            print("dyetb could not run: --tests cannot be combined with --full or --coverage-data", file=sys.stderr)
+            return 2
         return run_check(a.path, base=a.base, all_lines=a.all, budget_s=a.budget, json_path=a.json_path,
                          use_fork=not a.no_fork, stop_first=not a.all_tests, full=a.full,
                          cache_dir=a.cache_dir, use_cache=not a.no_cache, coverage_data=a.coverage_data,
                          quiet=a.quiet, lazy_screen=a.x_lazy_screen, cross_commit=not a.x_no_cross_commit, ordered_widen=a.x_ordered_widen,
                          tasks_dir=a.tasks_dir, jobs=a.jobs, stop_before_s=a.stop_before, map_share=a.map_share,
-                         test_timeout=a.test_timeout, index=a.index, use_index=not a.no_index)
+                         test_timeout=a.test_timeout, index=a.index, use_index=not a.no_index, tests=a.tests)
     if a.cmd == "verify":
         from .verify import run_verify
         if a.all_dir is not None:

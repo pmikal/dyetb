@@ -440,11 +440,12 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
                use_fork=True, stop_first=True, full=False, cache_dir=None, use_cache=True, coverage_data=None,
                progress_stream=None, quiet=False, lazy_screen=False, ordered_widen=False, cross_commit=True, warm=False,
                tasks_dir=None, suite=None, jobs=0, shard=None, shard_seed=0, defer=None, defer_slowest=0,
-               times_report=None, stop_before_s=None, map_share=None, stop_after=None, test_timeout=None, index=None, use_index=True, _ctx=None):
+               times_report=None, stop_before_s=None, map_share=None, stop_after=None, test_timeout=None, index=None, use_index=True, tests=None, _ctx=None):
     """lazy_screen, ordered_widen: experimental, off by default.
     warm (`dyetb warm`): treat every line as changed, map every test file that reaches the code
     and screen every test that runs it, store both in the cross-commit cache, and stop before any break.
     stop_after="map" (`dyetb warm --stop-after map`): stop once the map is stored, before screening.
+    tests (--tests): judge with these test files only, no map and no screening (scoped.py).
     index: an index of recorded test runs (`dyetb merge`); default .dyetb/index.sqlite when it is there (indexed.py)."""
     if warm:
         all_lines, full, cross_commit, use_cache = True, False, True, True
@@ -473,6 +474,13 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
               "budget_s": budget_s, "stop_before_s": round(stop_before_s, 1), "map_share": None if warm else map_share, "mode": "warm: map and screen only, no breaks" if warm else "full" if full else "narrow, then wider for every negative verdict"}
 
     report["all_tests"] = not stop_first
+    if tests:
+        from . import scoped
+        named, why = scoped.name_files(root, tests)
+        if why:
+            print("dyetb could not run: %s" % why, file=out)
+            return 2
+        report.update({"mode": "scoped: only the named test files", "test_files": named})
     ctx = _ctx if _ctx is not None else {"t_start": t_start, "json_path": json_path}
     ctx.update(report=report, pg=pg)
     pg.on_phase = lambda name: _partial_json(ctx, report, name)
@@ -716,6 +724,23 @@ def _run_check(root, base=None, all_lines=False, budget_s=120.0, json_path=None,
             report["test_roots"] = [{"path": r.path, "command": list(r.command), "cwd": r.cwd} for r in ws.roots]
         report["setup"] = ("from %s: " % cfg.where if cfg.where else "detected (no dyetb configuration): ") + ws.detected()
         pg.note(report["setup"])
+        if tests:
+            alien = [f for f in named if ws.roots is not None and ws.config.root_of(f) is None]
+            code, why = (2, "%s is under none of the test roots in %s" % (alien[0], cfg.where)) if alien else scoped.run(
+                ws, root, named, changes, models, ev, report, pg, deadline, t_start, use_fork, stop_first)
+            for rel, n in changed_count.items():
+                report.setdefault("files", {}).setdefault(rel, {"executable": 0})["changed"] = n
+            tm["total_s"] = round(time.perf_counter() - t_start, 2)
+            report.update({"exit": code, "cache_state": {"state": "off", "why": "--tests uses no cache"}})
+            if why:
+                report["nothing_judged"] = why
+            _attach_tasks(report, root, tasks_dir)
+            note = keep_note(ws, code, report)
+            scoped.show(report, why, code, out)
+            if note:
+                print(note, file=out)
+            _write_json(json_path, report)
+            return code
         pg.phase("choosing tests")
         t_mark = time.perf_counter()
         cache = Cache(cache_dir or os.path.join(root, ".dyetb", "cache"), state_key(ws.root), enabled=use_cache)
@@ -2303,7 +2328,8 @@ def _attach_tasks(report, root, tasks_dir):
     base = report.get("base")
     setup = None if tasks_dir else ("If `%s/<id>.json` is not there yet, write the task files first: `dyetb check%s%s --tasks %s`."
                                     % (shown_dir, "" if path_arg in ("", ".") else " " + path_arg,
-                                       " --base %s" % base if base else " --all", shown_dir))
+                                       (" --base %s" % base if base else " --all")
+                                       + (" --tests " + " ".join(report["test_files"]) if report.get("test_files") else ""), shown_dir))
     built = []
     for x in report["findings"]:
         try:
