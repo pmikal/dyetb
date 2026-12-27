@@ -104,7 +104,7 @@ def markdown(task, setup=None):
          "- Finding: `%s`" % task["id"],
          "- File: `%s`, line %d%s" % (task["file"], task["line"], ", in `%s()`" % task["func"] if task.get("func") else ""),
          "- Break: %s%s" % (task["description"], " (unstable: only some runs noticed it)" if task.get("status") == "unstable" else ""),
-         ] + ([task["other_tests_text"]] if task.get("other_tests_text") else []) + ["", "## The break", "", "```diff", task["diff"].rstrip("\n"), "```", "",
+         ] + (["- " + task["other_tests_text"]] if task.get("other_tests_text") else []) + ["", "## The break", "", "```diff", task["diff"].rstrip("\n"), "```", "",
          "## Tests that ran this line and still passed", ""]
     ts = task["tests_that_ran_and_passed"]
     L += ["- `%s`" % t for t in ts] or ["- (none passed)"]
