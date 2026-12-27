@@ -84,6 +84,7 @@ def build(finding, root, tasks_dir=DEFAULT_DIR, path_arg=".", base=None):
     task["diff"] = diff(rel, raw, broken)
     task["tests_that_ran_and_passed"] = passed[:3]
     task["tests_that_ran_and_passed_total"] = len(passed)
+    task["not_certain"] = finding.get("checked_against") or None      # why the verdict rests on part of the tests
     task["goal"] = GOAL
     task["suggested_test_file"] = suggested_test(finding, passed)
     if finding.get("scoped"):       # dyetb check --tests: only the named files were run
@@ -99,12 +100,16 @@ def build(finding, root, tasks_dir=DEFAULT_DIR, path_arg=".", base=None):
 def markdown(task, setup=None):
     """The task as text an agent can be handed. setup: an extra first step (the PR comment's
     "write the task files first"), or None."""
-    scoped = task.get("scoped")
-    L = ["# dyetb task %s: %s a break at %s:%d" % (task["id"], task["label"] if scoped else "no test noticed", task["file"], task["line"]), "",
+    scoped, unsure = task.get("scoped"), task.get("not_certain")
+    who = (task["label"] if scoped else "NOT CERTAIN, only part of the tests was tried: none of those noticed" if unsure else "no test noticed")
+    notes = ["- " + task["other_tests_text"]] if task.get("other_tests_text") else []
+    if unsure:
+        notes += ["- **Not certain:** %s." % unsure, "- An existing test that was not tried may already notice this break. Look for one before writing a new test."]
+    L = ["# dyetb task %s: %s a break at %s:%d" % (task["id"], who, task["file"], task["line"]), "",
          "- Finding: `%s`" % task["id"],
          "- File: `%s`, line %d%s" % (task["file"], task["line"], ", in `%s()`" % task["func"] if task.get("func") else ""),
          "- Break: %s%s" % (task["description"], " (unstable: only some runs noticed it)" if task.get("status") == "unstable" else ""),
-         ] + (["- " + task["other_tests_text"]] if task.get("other_tests_text") else []) + ["", "## The break", "", "```diff", task["diff"].rstrip("\n"), "```", "",
+         *notes, "", "## The break", "", "```diff", task["diff"].rstrip("\n"), "```", "",
          "## Tests that ran this line and still passed", ""]
     ts = task["tests_that_ran_and_passed"]
     L += ["- `%s`" % t for t in ts] or ["- (none passed)"]
