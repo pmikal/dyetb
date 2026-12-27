@@ -253,6 +253,8 @@ def pytest_runtest_logreport(report):
 def _outcome(reports):
     phases = {r.when: r for r in reports}
     s, c, t = phases.get("setup"), phases.get("call"), phases.get("teardown")
+    if any(r.when == "call" and r.failed and not hasattr(r, "wasxfail") for r in reports):
+        return "failed"     # a failed subtest has a report of its own; the one of the whole test, after it, can say "passed"
     if any(r.skipped and not hasattr(r, "wasxfail") for r in reports):
         return "skipped"
     if s is not None and s.failed:
