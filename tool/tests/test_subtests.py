@@ -26,7 +26,7 @@ def test_outcome_of_a_failed_subtest():
     assert _outcome([rep("setup", "passed"), rep("call", "passed"), *ends]) == "passed"
 
 
-@pytest.mark.skipif(not BUILT_IN, reason="subtests are part of pytest from version 9")
+@pytest.mark.skipif(not BUILT_IN, reason="pytest reports each subTest from version 9")
 def test_a_break_only_a_subtest_notices_is_caught_and_verified(tmp_path):
     def write(f, text):
         p = tmp_path / f
@@ -53,10 +53,12 @@ def test_a_break_only_a_subtest_notices_is_caught_and_verified(tmp_path):
     assert got == {2: "caught", 7: "survived"}, r.stdout + r.stderr
     task = next(b["id"] for b in json.loads((tmp_path / "r.json").read_text())["findings"])
     write("tests/test_two.py", """
+        import unittest
         import shop
-        def test_two(subtests):
-            with subtests.test("two"):
-                assert shop.two(1) == 3
+        class T(unittest.TestCase):
+            def test_two(self):
+                with self.subTest("two"):
+                    self.assertEqual(shop.two(1), 3)
         """)
     r = run(sys.executable, "-m", "dyetb", "verify", task, "tests/test_two.py", "--tasks", "tasks")
     assert r.returncode == 0, r.stdout + r.stderr
