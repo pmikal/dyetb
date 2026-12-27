@@ -291,6 +291,22 @@ def test_reuse_is_stricter(repo):
     assert len(r.plan("select")) == 3
 
 
+@pytest.mark.skipif(int(pytest.__version__.split(".")[0]) < 9, reason="pytest reports each subTest from version 9")
+def test_a_failed_subtest_is_recorded_as_a_failure(repo):
+    r = repo({**CALC, "tests/test_sub.py": """
+        import unittest
+        from app import calc
+        class T(unittest.TestCase):
+            def test_sub(self):
+                with self.subTest("wrong"):
+                    self.assertEqual(calc.add(1, 1), 3)
+        """})
+    r.record(ok=(1,), env={"DYETB_KEY": "k"})
+    assert "T::test_sub" not in r.plan("reuse", env={"DYETB_KEY": "k"})
+    assert "test_add" in r.plan("reuse", env={"DYETB_KEY": "k"})
+    assert "T::test_sub" not in r.plan()       # it fails now: select always runs it
+
+
 def test_unsigned_tampered_and_dirty_records_are_not_reused(repo):
     r = repo(CALC)
     r.record()
