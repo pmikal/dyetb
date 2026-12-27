@@ -342,7 +342,7 @@ def test_an_index_without_the_new_tables_still_works(shop):
     r = shop()
     r.record()
     with sqlite3.connect(os.path.join(r.d, ".dyetb/index.sqlite")) as db:
-        for t in ("outside", "brun", "brk", "bset", "btest", "baside"):
+        for t in ("ran", "outside", "brun", "brk", "bset", "btest", "baside"):
             db.execute("DROP TABLE %s" % t)
     rep = r.check("--no-cache")
     assert rep["index"]["mode"] == "partial" and "older dyetb" in rep["index"]["why"][0] and rep["index"]["early"]["detected"] >= 2
@@ -376,3 +376,28 @@ def test_order_takes_functions_in_turn_and_settings_last():
 
 
 assert TOOL
+
+
+def test_running_a_function_is_told_apart_from_depending_on_what_it_filled(shop):
+    """fill() ran in the first test that asked for its result. The second depends on it, and `check --tests` must not say it runs it."""
+    from dyetb import scoped
+    from dyetb.ti.breaks import Evidence
+    r = shop(IMPORTED, added=("app/cfg.py",))
+    r.record()
+    path, at = os.path.join(r.d, ".dyetb/index.sqlite"), line(r, "app/cfg.py", "STORE.update")
+    say = lambda rel="app/cfg.py", ln=at: scoped.others(Evidence(path, r.d), rel, ln, set(), r.d)      # noqa: E731
+    o = say()
+    assert (o["count"], o["may"], o["tests"]) == (1, 1, ["test_a.py::test_first"]), o
+    assert "1 run `fill`" in scoped.others_text(o) and "1 other test may depend on it" in scoped.others_text(o)
+    r.cli("record", "--out", ".dyetb/again", "--", sys.executable, "-m", "pytest", "-q", "test_a.py::test_second")
+    r.cli("merge", ".dyetb/again")
+    assert say()["tests"] == ["test_a.py::test_first", "test_a.py::test_second"], "alone, the second fills it itself"
+    from dyetb.ti.index import Index
+    Index(path, create=True).compact()
+    assert say()["count"] == 2, "compacting keeps it"
+    r.write({"app/late.py": "def late(n):\n    n = n + 1\n    return n\n"})
+    assert not say("app/late.py", 2)["file_known"] and "another copy" in scoped.others_text(say("app/late.py", 2))
+    with sqlite3.connect(path) as db:
+        db.execute("DROP TABLE ran")
+    o = say()
+    assert o["count"] is None and o["may"] == 2 and "does not say which" in scoped.others_text(o)

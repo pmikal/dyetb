@@ -137,6 +137,17 @@ class Evidence:
                 out.setdefault(r[0], (r[1] in hit, r))
         return out
 
+    def ran(self, ids):
+        """The tests whose newest observation says that they ran one of `ids` themselves; None: the index does not say."""
+        if not self._table("ran"):
+            return None
+        hit = {i for i, b in self.ix.db.execute("SELECT id, b FROM uset") if not ids.isdisjoint(unpack(b))}
+        new = {}
+        for t, own in self.ix.db.execute("SELECT t.n, u.id FROM obs o JOIN test t ON t.id=o.test LEFT JOIN ran r ON r.obs=o.id "
+                                         "LEFT JOIN uset u ON u.id=r.own ORDER BY o.started DESC"):
+            new.setdefault(t, own)
+        return None if None in new.values() else {t for t, own in new.items() if own in hit}
+
     def likely(self, wanted):
         """{(rel, unit): [test]} most likely detector first: detected a break of it before, few units, short.
         A function that is not in the index (new, renamed) gets the tests of the functions of its file that changed or went."""

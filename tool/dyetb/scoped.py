@@ -30,35 +30,43 @@ def name_files(root, given):
 
 
 def others(ev, rel, line, named, root):
-    """What the index says about tests outside the named files that ran the function of this line; None without an index."""
+    """What the index says about tests outside the named files and the function of this line; None without an index.
+    count, tests: those that ran it themselves (count None: an index merged by an older dyetb does not say). may: those that
+    may also depend on it, through shared state it can have filled."""
     if ev is None or ev.ix is None:
         return None
     unit = ev.unit(rel, line)
     ids = ev._ids(rel, {unit})
     if not ids:
-        return {"function": unit, "known": False, "count": 0, "tests": []}
+        return {"function": unit, "known": False, "file_known": bool(ev._ids(rel)), "count": 0, "may": 0, "tests": []}
     now = ev.file_units(rel).units.get(unit)
     same = {i for i, h in ev.ix.db.execute("SELECT id, h FROM unit") if i in ids and h == now}
-    there = {}
-    ts = []
+    there, ts, ran = {}, [], ev.ran(ids)
     for t, (own, _) in ev._holding(ids).items():
         f = t.split("::", 1)[0]
         if f not in there:
             there[f] = f not in named and os.path.exists(os.path.join(root, f))
         if own and there[f]:
             ts.append(t)
-    return {"function": unit, "known": True, "same_version": bool(same), "count": len(ts), "tests": sorted(ts)[:5]}
+    return {"function": unit, "known": True, "same_version": bool(same), "count": None if ran is None else sum(t in ran for t in ts),
+            "may": len(ts) if ran is None else sum(t not in ran for t in ts), "tests": sorted(t for t in ts if ran is None or t in ran)[:5]}
 
 
 def others_text(o):
     if o is None:
         return None
     if not o["known"]:
-        return "Other tests: the index has no record of `%s` (new or renamed)." % o["function"]
+        if not o["file_known"]:
+            return "Other tests: unknown. The index has nothing about this file: it is new, or the recorded run used another copy of the code."
+        return "Other tests: the index has no record of `%s` (new, renamed, or run by no recorded test)." % o["function"]
+    f = "`%s`%s" % (o["function"], "" if o["same_version"] else " (an earlier version of it)")
+    may = "%s may depend on it through shared state" % n_(o["may"], "other test")
+    if o["count"] is None:      # merged by an older dyetb
+        return "Other tests: up to %d may run %s; this index does not say which do." % (o["may"], f)
     if not o["count"]:
-        return "Other tests: the index records no other test that runs `%s`." % o["function"]
-    return "Other tests: %d run `%s`%s, for example %s. The index records functions, not lines or checks: look there before writing a duplicate." % (
-        o["count"], o["function"], "" if o["same_version"] else " (an earlier version of it)", ", ".join(o["tests"][:2]))
+        return "Other tests: the index records no other test that runs %s%s." % (f, "; " + may if o["may"] else "")
+    return "Other tests: %d run %s, for example %s%s. The index records functions, not lines or checks: look there before writing a duplicate." % (
+        o["count"], f, ", ".join(o["tests"][:2]), "; " + may if o["may"] else "")
 
 
 def run(ws, root, named, changes, models, ev, report, pg, deadline, t_start, use_fork, stop_first):

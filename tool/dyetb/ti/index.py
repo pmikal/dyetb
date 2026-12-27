@@ -5,10 +5,12 @@ that a test is up to date (impact.py asks that of a given tree).
  obs       test x environment x dependencies: outcome, duration, run. The newest KEEP distinct ones are kept,
            so branches that diverge do not push each other out
  test      totals per test: runs, failures, retries, and flips (another outcome on the same dependencies)
+ ran       per observation: only the functions the test itself ran. `own` also holds what may have filled shared state it
+           reads, which is right for choosing tests and too much for saying that a test runs a function
  outside   per run: the functions that ran outside every test (import of a test file, conftest or plugin)
  brun, brk, bset, btest, baside   breaks judged by `dyetb check` and `verify` (breaks.py): which tests ran and which detected
 
-The tables of the second group came later. They are added to an existing file by the next merge and a reader does without them,
+`ran` and the tables of the second group came later. They are added to an existing file by the next merge and a reader does without them,
 so the format number stays: an older dyetb reads the file as before."""
 import gzip
 import hashlib
@@ -37,6 +39,7 @@ CREATE TABLE IF NOT EXISTS test(id INTEGER PRIMARY KEY, n TEXT UNIQUE, runs INT 
 CREATE TABLE IF NOT EXISTS obs(id INTEGER PRIMARY KEY, test INT, env INT, own INT, shared INT, aux INT, outcome TEXT,
   dur REAL, run INT, started REAL, complete INT, passes INT, UNIQUE(test, env, own, shared, aux));
 CREATE INDEX IF NOT EXISTS obs_test ON obs(test);
+CREATE TABLE IF NOT EXISTS ran(obs INTEGER PRIMARY KEY, own INT);
 CREATE TABLE IF NOT EXISTS outside(run INTEGER PRIMARY KEY, b BLOB);
 CREATE TABLE IF NOT EXISTS brun(id INTEGER PRIMARY KEY, sha TEXT UNIQUE, run_id TEXT UNIQUE, tool TEXT, mode TEXT, rev TEXT, dirty INT, ref TEXT,
   started REAL, merged REAL, trust TEXT, stop_first INT, complete INT);
@@ -258,6 +261,7 @@ class Index:
                     cache[ck] = (frozenset(ids), data, ev, fl, dirs, miss, frozenset(ids & imps.keys()))
                 base, dirs, miss = cache[ck][:4], cache[ck][4], cache[ck][5]
                 mine, z = set(sets[own["s"]]), tuple(x for x in own.get("z", ()) if x in fills)
+                ran = real(mine)
                 for x in z:     # a cache found full: what filled it ran in another test
                     mine |= fills[x][0]
                 sh, data, ev, fl = widen(ck, base, frozenset().union(*(importers(u) for u in cache[ck][6] | (mine & imps.keys()))))
@@ -266,11 +270,11 @@ class Index:
                 aux = json.dumps({"d": {**data, **own["d"]}, "e": sorted(ev | set(own["e"])), "x": sorted(fl | set(own["x"])),
                                   "l": sorted(dirs | set(own["l"]))}, sort_keys=True, separators=(",", ":"))
                 aid = self.one("aux", "sha", hashlib.sha256(aux.encode()).digest()[:16], json=aux)
-                self._obs(t, env, real(mine), sh, aid, run, head["started"], int(whole and not miss))
+                self._obs(t, env, real(mine), ran, sh, aid, run, head["started"], int(whole and not miss))
         return {"file": path, "status": "merged" if whole else "merged, incomplete", "tests": len(tests), "trust": trust,
                 "run": meta.get("run_id"), "unreadable_lines": bad}
 
-    def _obs(self, t, env, own, shared, aux, run, started, complete):
+    def _obs(self, t, env, own, ran, shared, aux, run, started, complete):
         tid = self.one("test", "n", t["n"])
         o, fail = t["o"], t["o"] in ("failed", "error", "timed out")
         retried = len(t.get("r") or ())
@@ -284,9 +288,11 @@ class Index:
             if started >= old[2]:       # a file merged out of order does not replace a newer observation
                 self.db.execute("UPDATE obs SET outcome=?, dur=?, run=?, started=?, complete=max(complete, ?), passes=? WHERE id=?",
                                 (o, t["t"], run, started, complete, 0 if fail else old[4] + 1, old[0]))
+                self.db.execute("INSERT OR REPLACE INTO ran VALUES(?,?)", (old[0], ran))
             return
-        self.db.execute("INSERT INTO obs(test,env,own,shared,aux,outcome,dur,run,started,complete,passes) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                        (tid, env, own, shared, aux, o, t["t"], run, started, complete, int(not fail)))
+        new = self.db.execute("INSERT INTO obs(test,env,own,shared,aux,outcome,dur,run,started,complete,passes) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (tid, env, own, shared, aux, o, t["t"], run, started, complete, int(not fail))).lastrowid
+        self.db.execute("INSERT OR REPLACE INTO ran VALUES(?,?)", (new, ran))
         self.db.execute("DELETE FROM obs WHERE test=? AND env=? AND id NOT IN (SELECT id FROM obs WHERE test=? AND env=? "
                         "ORDER BY complete DESC, started DESC LIMIT ?)", (tid, env, tid, env, KEEP))
 
@@ -352,7 +358,8 @@ class Index:
         with self.db:
             self.db.execute("DELETE FROM obs WHERE started < ?", (limit,))
             self.db.execute("DELETE FROM test WHERE id NOT IN (SELECT test FROM obs) AND last < ?", (limit,))
-            self.db.execute("DELETE FROM uset WHERE id NOT IN (SELECT own FROM obs UNION SELECT shared FROM obs)")
+            self.db.execute("DELETE FROM ran WHERE obs NOT IN (SELECT id FROM obs)")
+            self.db.execute("DELETE FROM uset WHERE id NOT IN (SELECT own FROM obs UNION SELECT shared FROM obs UNION SELECT own FROM ran)")
             self.db.execute("DELETE FROM aux WHERE id NOT IN (SELECT aux FROM obs)")
             self.db.execute("DELETE FROM run WHERE id NOT IN (SELECT run FROM obs) AND started < ?", (limit,))
             self.db.execute("DELETE FROM outside WHERE run NOT IN (SELECT id FROM run)")

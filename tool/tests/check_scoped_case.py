@@ -37,7 +37,7 @@ o = ix["findings"][0]["other_tests"]
 ok(o["count"] == 1 and o["tests"] == ["tests/test_old.py::test_price"] and not o["same_version"],
    "with an index the older test of price() is named, for an earlier version of it (%s)" % o)
 o = ix["not_run"][0]["other_tests"]
-ok(not o["known"], "a new function is not in the index, and that is said (%s)" % o)
+ok(not o["known"] and o["file_known"], "a new function is not in the index, and that is said (%s)" % o)
 md = "".join(open(f).read() for f in glob.glob(os.path.join(O, "tasks", "*.md")))
 ok(LABEL in md and "test_old.py::test_price" in md and "no test noticed" not in md, "the task carries the label and the other test")
 ok("verify %s tests/test_new.py" % ix["findings"][0]["id"] in md, "the task's verify command names the change's own test file")
